@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -303,5 +304,59 @@ func TestSavePreservesExplicitEmptyDeny(t *testing.T) {
 	g = got.Tokens[id]
 	if g.Push == nil || g.Push.Deny != nil {
 		t.Errorf("reloaded deny = %+v, want absent (nil)", g.Push)
+	}
+}
+
+// TestWindowsPathJSONRoundTrip verifies (phase 5.2) that config paths with
+// drive letters and backslashes — the brief's `D:\code` example — survive
+// JSON encoding exactly: no separator mangling, no escaping loss, in both
+// directions. Validate is bypassed here (those paths need not exist on the
+// test machine); the full Save/Load path is exercised on Windows CI where
+// t.TempDir() itself returns backslash paths.
+func TestWindowsPathJSONRoundTrip(t *testing.T) {
+	cfg := validConfig(t)
+	want := []string{`D:\code`, `C:\Users\op\repos`, `D:\code\with space`, "/srv/repos", "relative/dir"}
+	cfg.Scan.Roots = want
+	cfg.Git.Binary = `C:\tools\git\bin\git.exe`
+	cfg.Forge.GHBinary = `C:\tools\gh\bin\gh.exe`
+	cfg.Audit.Path = `D:\logs\audit.jsonl`
+
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	// The file must contain the escaped backslashes, not mangled paths.
+	if !strings.Contains(string(data), `D:\\code`) {
+		t.Errorf("marshaled JSON does not contain escaped D:\\code: %s", data)
+	}
+	var back Config
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !reflect.DeepEqual(back.Scan.Roots, want) {
+		t.Errorf("roots round-trip = %q, want %q", back.Scan.Roots, want)
+	}
+	if back.Git.Binary != `C:\tools\git\bin\git.exe` {
+		t.Errorf("git.binary round-trip = %q", back.Git.Binary)
+	}
+	if back.Forge.GHBinary != `C:\tools\gh\bin\gh.exe` {
+		t.Errorf("forge.gh_binary round-trip = %q", back.Forge.GHBinary)
+	}
+	if back.Audit.Path != `D:\logs\audit.jsonl` {
+		t.Errorf("audit.path round-trip = %q", back.Audit.Path)
+	}
+
+	// Forward-slash spellings of the same Windows paths must also survive
+	// (Go's filepath accepts both on Windows; the scanner Cleans roots).
+	cfg.Scan.Roots = []string{"D:/code", "C:/Users/op/repos"}
+	data, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := json.Unmarshal(data, &back); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !reflect.DeepEqual(back.Scan.Roots, []string{"D:/code", "C:/Users/op/repos"}) {
+		t.Errorf("forward-slash roots round-trip = %q", back.Scan.Roots)
 	}
 }

@@ -3,6 +3,7 @@ package gitx
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -212,6 +213,19 @@ func TestHelperProcess(t *testing.T) {
 		}
 		time.Sleep(time.Hour)
 		os.Exit(0)
+	case "prompt":
+		// Simulates a git that prompts on stdin. With the executor's null
+		// stdin this read returns EOF immediately; if stdin were inherited
+		// it would block until the executor timeout killed the process.
+		var b [1]byte
+		if n, _ := os.Stdin.Read(b[:]); n == 0 {
+			os.Exit(0)
+		}
+		os.Exit(3)
+	case "echo-stdin":
+		data, _ := io.ReadAll(os.Stdin)
+		_, _ = os.Stdout.Write(data)
+		os.Exit(0)
 	}
 }
 
@@ -384,5 +398,42 @@ func TestRedactURLs(t *testing.T) {
 		if got := RedactURLs(c.in); got != c.want {
 			t.Errorf("RedactURLs(%q) = %q, want %q", c.in, got, c.want)
 		}
+	}
+}
+
+// TestStdinNullUnlessFed verifies the prompt-safety property (phase 5.3):
+// a subprocess that tries to read stdin — a prompting git — gets the null
+// device and exits immediately instead of blocking forever, while GitStdin
+// deliberately feeds broker-controlled input.
+func TestStdinNullUnlessFed(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	newEx := func(mode string) *Executor {
+		return &Executor{
+			gitPath: exe,
+			env:     append(os.Environ(), "GO_WANT_HELPER_PROCESS="+mode),
+			Timeout: 30 * time.Second,
+		}
+	}
+
+	// A prompting child must not block: null stdin → immediate EOF → exit 0.
+	start := time.Now()
+	_, err = newEx("prompt").Git(context.Background(), t.TempDir(), "-test.run=TestHelperProcess")
+	if err != nil {
+		t.Fatalf("prompt helper: %v (want clean exit on stdin EOF)", err)
+	}
+	if elapsed := time.Since(start); elapsed > 15*time.Second {
+		t.Errorf("prompt helper blocked on stdin for %s (want immediate EOF)", elapsed)
+	}
+
+	// GitStdin deliberately feeds input, and only then.
+	res, err := newEx("echo-stdin").GitStdin(context.Background(), t.TempDir(), []byte("hello-stdin"), "-test.run=TestHelperProcess")
+	if err != nil {
+		t.Fatalf("echo-stdin: %v", err)
+	}
+	if res.Stdout != "hello-stdin" {
+		t.Errorf("echo-stdin stdout = %q, want %q", res.Stdout, "hello-stdin")
 	}
 }
