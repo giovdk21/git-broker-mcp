@@ -54,7 +54,7 @@ func TestParseOrigin(t *testing.T) {
 		{"https://github.com/org/.git", nil, "", "", false},
 	}
 	for _, tt := range tests {
-		id, forge, ok := ParseOrigin(tt.raw, tt.overrides)
+		id, host, forge, ok := ParseOrigin(tt.raw, tt.overrides)
 		if ok != tt.wantOK {
 			t.Errorf("ParseOrigin(%q) ok = %v, want %v (id=%q forge=%q)",
 				tt.raw, ok, tt.wantOK, id, forge)
@@ -66,6 +66,33 @@ func TestParseOrigin(t *testing.T) {
 		if id != tt.wantID || forge != tt.wantForge {
 			t.Errorf("ParseOrigin(%q) = (%q, %q), want (%q, %q)",
 				tt.raw, id, forge, tt.wantID, tt.wantForge)
+		}
+		if host == "" {
+			t.Errorf("ParseOrigin(%q) returned empty host for a parseable origin", tt.raw)
+		}
+	}
+}
+
+func TestParseOriginHost(t *testing.T) {
+	tests := []struct {
+		raw      string
+		wantHost string
+	}{
+		{"git@github.com:org/app.git", "github.com"},
+		{"https://github.com/org/app.git", "github.com"},
+		{"ssh://git@github.com:2222/org/app.git", "github.com"},
+		{"git@gitlab.com:group/sub/repo.git", "gitlab.com"},
+		{"https://Git.Example.COM/org/app.git", "git.example.com"},
+		{"https://user:pass@gitlab.example.com/org/app.git", "gitlab.example.com"},
+	}
+	for _, tt := range tests {
+		_, host, _, ok := ParseOrigin(tt.raw, nil)
+		if !ok {
+			t.Errorf("ParseOrigin(%q) not ok", tt.raw)
+			continue
+		}
+		if host != tt.wantHost {
+			t.Errorf("ParseOrigin(%q) host = %q, want %q", tt.raw, host, tt.wantHost)
 		}
 	}
 }

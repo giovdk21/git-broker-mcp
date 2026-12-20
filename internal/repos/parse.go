@@ -10,7 +10,7 @@ import (
 // leading slash). Local paths are filtered out before this is consulted.
 var scpLike = regexp.MustCompile(`^(?:([^@/]+)@)?([^:/]+):(.+)$`)
 
-// ParseOrigin derives the repo ID and forge from an origin URL.
+// ParseOrigin derives the repo ID, host, and forge from an origin URL.
 //
 // Handled forms: git@github.com:org/app.git, ssh://git@host/org/app.git,
 // https://host/org/app.git (also http, git schemes). Local paths (absolute,
@@ -18,41 +18,43 @@ var scpLike = regexp.MustCompile(`^(?:([^@/]+)@)?([^:/]+):(.+)$`)
 // the caller then falls back to a path-derived ID with forge none.
 //
 // The repo ID is the full URL path minus leading/trailing slashes and a
-// trailing ".git" (so GitLab subgroups survive: group/sub/repo). Forge
-// classification: explicit overrides win, then host heuristics (github.com or
-// any host containing "github" -> github; same for gitlab), else none.
-func ParseOrigin(raw string, overrides map[string]Forge) (id string, forge Forge, ok bool) {
+// trailing ".git" (so GitLab subgroups survive: group/sub/repo). The host is
+// the lowercased hostname (used by forge routing for GH_HOST / GITLAB_HOST).
+// Forge classification: explicit overrides win, then host heuristics
+// (github.com or any host containing "github" -> github; same for gitlab),
+// else none.
+func ParseOrigin(raw string, overrides map[string]Forge) (id, host string, forge Forge, ok bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return "", ForgeNone, false
+		return "", "", ForgeNone, false
 	}
-	var host, path string
+	var path string
 	if strings.Contains(raw, "://") {
 		u, err := url.Parse(raw)
 		if err != nil {
-			return "", ForgeNone, false
+			return "", "", ForgeNone, false
 		}
 		switch u.Scheme {
 		case "http", "https", "ssh", "git":
-			host = u.Hostname()
+			host = strings.ToLower(u.Hostname())
 			path = u.Path
 		default: // includes file://
-			return "", ForgeNone, false
+			return "", "", ForgeNone, false
 		}
 	} else if isLocalPath(raw) {
-		return "", ForgeNone, false
+		return "", "", ForgeNone, false
 	} else if m := scpLike.FindStringSubmatch(raw); m != nil {
-		host = m[2]
+		host = strings.ToLower(m[2])
 		path = m[3]
 	} else {
-		return "", ForgeNone, false
+		return "", "", ForgeNone, false
 	}
 
 	id = cleanRepoPath(path)
 	if id == "" || host == "" {
-		return "", ForgeNone, false
+		return "", "", ForgeNone, false
 	}
-	return id, classifyForge(host, overrides), true
+	return id, host, classifyForge(host, overrides), true
 }
 
 // isLocalPath reports whether raw is a filesystem path rather than a remote

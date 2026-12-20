@@ -27,6 +27,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/auth"
 	"github.com/giovdk21/git-broker-mcp/internal/config"
 	"github.com/giovdk21/git-broker-mcp/internal/dataplane"
+	"github.com/giovdk21/git-broker-mcp/internal/forge"
 	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 	"github.com/giovdk21/git-broker-mcp/internal/tools"
@@ -143,6 +144,23 @@ func runServe(args []string) int {
 		return 1
 	}
 
+	// Forge CLIs (gh/glab) for the merge tier and forge extras. Binary
+	// resolution is lazy per CLI, so a missing gh never blocks a
+	// GitLab-only broker. Auth is inherited from the host CLIs' config
+	// dirs (forge.*_config_dir overrides).
+	forgeExec, err := forge.New(forge.Options{
+		Gitx:          executor,
+		GHPath:        cfg.Forge.GHBinary,
+		GLABPath:      cfg.Forge.GLABBinary,
+		GHConfigDir:   cfg.Forge.GHConfigDir,
+		GLABConfigDir: cfg.Forge.GLABConfigDir,
+		Timeout:       cfg.Forge.Timeout(),
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
+		return 1
+	}
+
 	// Data plane: out-of-band upload/download endpoints for bulk data
 	// (patches, file contents, diffs). Capability URLs are built from the
 	// public URL so client harnesses can reach them.
@@ -172,19 +190,22 @@ func runServe(args []string) int {
 	defer dpStore.Close()
 
 	handler := tools.NewHandler(&tools.Deps{
-		ACL:         aclDB,
-		Scanner:     scanner,
-		Audit:       auditLog,
-		Auth:        authenticator,
-		Author:      author,
-		AuthorName:  cfg.HostIdentity.Name,
-		AuthorEmail: cfg.HostIdentity.Email,
-		Version:     Version,
-		Git:         executor,
-		Locks:       gitx.NewLocker(),
-		Fetch:       tools.NewFetchThrottle(cfg.Git.FetchThrottle()),
-		DataPlane:   dpStore,
-		Endpoint:    cfg.Server.Endpoint,
+		ACL:                      aclDB,
+		Scanner:                  scanner,
+		Audit:                    auditLog,
+		Auth:                     authenticator,
+		Author:                   author,
+		AuthorName:               cfg.HostIdentity.Name,
+		AuthorEmail:              cfg.HostIdentity.Email,
+		Version:                  Version,
+		Git:                      executor,
+		Locks:                    gitx.NewLocker(),
+		Fetch:                    tools.NewFetchThrottle(cfg.Git.FetchThrottle()),
+		DataPlane:                dpStore,
+		Endpoint:                 cfg.Server.Endpoint,
+		Forge:                    forgeExec,
+		DefaultMergeMethod:       cfg.Forge.MergeMethodOr(),
+		DefaultMergeDeleteBranch: cfg.Forge.DeleteBranch,
 	})
 
 	// The handler dispatches between the MCP endpoint and the data-plane

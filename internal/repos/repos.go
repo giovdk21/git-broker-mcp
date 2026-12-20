@@ -32,6 +32,7 @@ type Repo struct {
 	Path   string // absolute path on the host
 	Forge  Forge
 	Origin string // raw origin URL; empty if none or unparseable
+	Host   string // lowercased origin hostname; empty when the origin is unparseable
 }
 
 // Scanner walks the configured scan roots and caches the discovery result.
@@ -177,8 +178,9 @@ func (s *Scanner) describe(path, root, rel string) Repo {
 	origin, err := readOrigin(path)
 	if err == nil && origin != "" {
 		r.Origin = origin
-		if id, forge, ok := ParseOrigin(origin, s.overrides); ok {
+		if id, host, forge, ok := ParseOrigin(origin, s.overrides); ok {
 			r.ID = id
+			r.Host = host
 			r.Forge = forge
 			return r
 		}

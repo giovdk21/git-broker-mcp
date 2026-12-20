@@ -54,6 +54,7 @@ type Config struct {
 	Tokens         map[string]Token  `json:"tokens"`
 	Audit          AuditConfig       `json:"audit"`
 	Git            GitConfig         `json:"git,omitempty"`
+	Forge          ForgeConfig       `json:"forge,omitempty"`
 }
 
 // ServerConfig configures the MCP HTTP listener.
@@ -159,6 +160,52 @@ func (g GitConfig) FetchThrottle() time.Duration {
 		return DefaultGitFetchThrottle
 	}
 	return time.Duration(g.FetchThrottleSeconds) * time.Second
+}
+
+// ForgeConfig configures the merge-tier forge CLIs (internal/forge): gh for
+// GitHub repos, glab for GitLab repos. All fields are optional; omitted
+// means the default applies. The broker inherits the host CLIs' existing
+// auth — credentials stay on the host and are never exposed to clients.
+type ForgeConfig struct {
+	// GHBinary / GLABBinary override the forge CLI binary paths (must be
+	// absolute). Empty means PATH lookup on first use.
+	GHBinary   string `json:"gh_binary,omitempty"`
+	GLABBinary string `json:"glab_binary,omitempty"`
+	// GHConfigDir / GLABConfigDir point the CLIs at their host credential
+	// configuration (must be absolute). Empty means the broker user's
+	// standard per-CLI config directory, so the host's existing CLI auth
+	// (gh hosts.yml / glab config.yml) is inherited.
+	GHConfigDir   string `json:"gh_config_dir,omitempty"`
+	GLABConfigDir string `json:"glab_config_dir,omitempty"`
+	// MergeMethod is the default merge method for merge_pr: "merge",
+	// "squash", or "rebase" (default "merge"). The tool input overrides it
+	// per call.
+	MergeMethod string `json:"merge_method,omitempty"`
+	// DeleteBranch is the default for merge_pr's delete_branch input
+	// (default false: source branches are kept after merging).
+	DeleteBranch bool `json:"delete_branch,omitempty"`
+	// TimeoutSeconds is the per-command timeout for forge CLI calls
+	// (default 60).
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+}
+
+// DefaultForgeTimeout is the forge CLI per-command timeout when unconfigured.
+const DefaultForgeTimeout = 60 * time.Second
+
+// Timeout returns the configured forge CLI timeout or the default.
+func (f ForgeConfig) Timeout() time.Duration {
+	if f.TimeoutSeconds <= 0 {
+		return DefaultForgeTimeout
+	}
+	return time.Duration(f.TimeoutSeconds) * time.Second
+}
+
+// MergeMethodOr returns the configured default merge method or "merge".
+func (f ForgeConfig) MergeMethodOr() string {
+	if f.MergeMethod == "" {
+		return "merge"
+	}
+	return f.MergeMethod
 }
 
 // Load reads, permission-checks, parses, and validates the config at path.
@@ -323,6 +370,26 @@ func Validate(cfg *Config) error {
 		if v < 0 {
 			add("git.%s must be >= 0 (0 means the default applies)", name)
 		}
+	}
+
+	// forge CLIs
+	for name, v := range map[string]string{
+		"gh_binary":       cfg.Forge.GHBinary,
+		"glab_binary":     cfg.Forge.GLABBinary,
+		"gh_config_dir":   cfg.Forge.GHConfigDir,
+		"glab_config_dir": cfg.Forge.GLABConfigDir,
+	} {
+		if v != "" && !filepath.IsAbs(v) {
+			add("forge.%s %q must be an absolute path", name, v)
+		}
+	}
+	switch cfg.Forge.MergeMethod {
+	case "", "merge", "squash", "rebase":
+	default:
+		add("forge.merge_method %q: must be merge, squash, or rebase", cfg.Forge.MergeMethod)
+	}
+	if cfg.Forge.TimeoutSeconds < 0 {
+		add("forge.timeout_seconds must be >= 0 (0 means the default applies)")
 	}
 
 	if len(errs) > 0 {

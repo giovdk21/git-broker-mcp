@@ -144,7 +144,7 @@ type Executor struct {
 // New resolves the git binary, prepares the broker-owned HOME (including a
 // no-op askpass script), and builds the whitelist environment.
 func New(opts Options) (*Executor, error) {
-	gitPath, err := resolveBinary(opts.GitPath, "git")
+	gitPath, err := ResolveBinary(opts.GitPath, "git")
 	if err != nil {
 		return nil, err
 	}
@@ -194,10 +194,11 @@ func New(opts Options) (*Executor, error) {
 	}, nil
 }
 
-// resolveBinary applies the configured-path override (absolute, .exe-aware on
+// ResolveBinary applies the configured-path override (absolute, .exe-aware on
 // Windows) or falls back to LookPath. A missing binary is a clear,
-// structured error.
-func resolveBinary(configured, name string) (string, error) {
+// structured error. Exported for the forge CLI executor (internal/forge),
+// which resolves gh/glab with the same rules.
+func ResolveBinary(configured, name string) (string, error) {
 	if configured != "" {
 		candidates := []string{configured}
 		if runtime.GOOS == "windows" && filepath.Ext(configured) == "" {
@@ -260,7 +261,7 @@ func (e *Executor) Git(ctx context.Context, dir string, args ...string) (Result,
 
 // GitTimeout runs a git command in dir with an explicit timeout.
 func (e *Executor) GitTimeout(ctx context.Context, dir string, timeout time.Duration, args ...string) (Result, error) {
-	return e.run(ctx, dir, timeout, e.gitPath, e.stdin, MaxCaptureBytes, args...)
+	return e.run(ctx, dir, timeout, e.gitPath, e.stdin, MaxCaptureBytes, e.env, args...)
 }
 
 // GitCaptureLimit runs a git command in dir capturing at most limit bytes
@@ -272,7 +273,7 @@ func (e *Executor) GitCaptureLimit(ctx context.Context, dir string, timeout time
 	if limit <= 0 || limit > MaxCaptureBytes {
 		limit = MaxCaptureBytes
 	}
-	return e.run(ctx, dir, timeout, e.gitPath, e.stdin, limit, args...)
+	return e.run(ctx, dir, timeout, e.gitPath, e.stdin, limit, e.env, args...)
 }
 
 // GitStdin runs a git command in dir with input fed to its stdin. Only for
@@ -285,14 +286,27 @@ func (e *Executor) GitStdin(ctx context.Context, dir string, input []byte, args 
 
 // GitStdinTimeout is GitStdin with an explicit timeout.
 func (e *Executor) GitStdinTimeout(ctx context.Context, dir string, timeout time.Duration, input []byte, args ...string) (Result, error) {
-	return e.run(ctx, dir, timeout, e.gitPath, bytes.NewReader(input), MaxCaptureBytes, args...)
+	return e.run(ctx, dir, timeout, e.gitPath, bytes.NewReader(input), MaxCaptureBytes, e.env, args...)
+}
+
+// RunExternal runs a non-git broker-approved binary (the forge CLIs gh and
+// glab, via internal/forge) with the same hardening as git commands: the
+// isolated whitelist environment plus the deliberate additions in extraEnv,
+// null stdin, a timeout, and process-tree kill on cancellation. extraEnv
+// additions are reviewed per use — the full server environment is never
+// inherited.
+func (e *Executor) RunExternal(ctx context.Context, dir string, timeout time.Duration, bin string, extraEnv []string, args ...string) (Result, error) {
+	env := make([]string, 0, len(e.env)+len(extraEnv))
+	env = append(env, e.env...)
+	env = append(env, extraEnv...)
+	return e.run(ctx, dir, timeout, bin, nil, MaxCaptureBytes, env, args...)
 }
 
 // run executes one command with the isolated environment and a timeout.
 // Cancellation kills the whole process tree (see kill_unix.go /
 // kill_windows.go), not just the direct child: git spawns ssh, remote
 // helpers, and hooks that would otherwise survive a timeout.
-func (e *Executor) run(ctx context.Context, dir string, timeout time.Duration, bin string, stdin io.Reader, captureLimit int64, args ...string) (Result, error) {
+func (e *Executor) run(ctx context.Context, dir string, timeout time.Duration, bin string, stdin io.Reader, captureLimit int64, env []string, args ...string) (Result, error) {
 	var res Result
 	if timeout <= 0 {
 		timeout = e.Timeout
@@ -302,7 +316,7 @@ func (e *Executor) run(ctx context.Context, dir string, timeout time.Duration, b
 
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
-	cmd.Env = e.env
+	cmd.Env = env
 	cmd.Stdin = stdin // nil → null device: git never reads stdin unless explicitly fed
 	out := &capWriter{limit: int(captureLimit)}
 	errBuf := &capWriter{limit: maxStderr}

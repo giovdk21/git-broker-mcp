@@ -9,15 +9,18 @@ only the operator-placed clones on disk, filtered per token + ACL.
 
 **Status:** token auth, repo discovery, `list_repos`, the full read tier
 (`status`, `log`, `diff`, `show_file`, `list_branches`, `fetch`, `verify`),
-and the write tier (`apply_commits`, `push`, `pull`, `switch_branch`,
-`create_branch`) are implemented, all running through a hardened subprocess
-executor. Bulk data — patches, file contents, full diffs — never flows
+the write tier (`apply_commits`, `push`, `pull`, `switch_branch`,
+`create_branch`), the merge tier (`create_pr`/`create_mr`, `update_pr`,
+`pr_status`, `approve_pr`, `merge_pr`), and the forge extras (`ci_status`,
+`list_prs`, `pr_comments`, `add_pr_comment`) are implemented, all running
+through hardened subprocess executors. Bulk data — patches, file contents,
+full diffs — never flows
 through tool calls in either direction: tools carry metadata only and hand
 out single-use, short-lived capability URLs on a companion data plane, so
 the model's context stays small (see
 [docs/client-harness.md](docs/client-harness.md) for the client contract and
 a reference harness). Not yet implemented: the one-shot config UI
-(`git-broker-mcp config`) and merge tools.
+(`git-broker-mcp config`).
 
 ## Build
 
@@ -96,6 +99,40 @@ environment (broker-owned `HOME`, `GIT_TERMINAL_PROMPT=0`, askpass disabled,
 ssh `BatchMode`), per-command timeouts that kill the whole process tree, and a
 per-repo mutex. `fetch` is rate-limited per repo; throttled calls return
 cached state.
+
+An optional `forge` section tunes the merge-tier forge CLIs (`gh` for GitHub
+repos, `glab` for GitLab repos — routed host-side from each clone's origin;
+all fields optional, defaults shown):
+
+```json
+"forge": {
+  "gh_binary": "C:/tools/gh/bin/gh.exe",
+  "glab_binary": "C:/tools/glab/bin/glab.exe",
+  "gh_config_dir": "C:/Users/me/AppData/Roaming/gh",
+  "glab_config_dir": "C:/Users/me/AppData/Roaming/glab-cli",
+  "merge_method": "merge",
+  "delete_branch": false,
+  "timeout_seconds": 60
+}
+```
+
+The forge CLIs run with the same hardening as git (direct argv, isolated
+environment, null stdin, timeouts), plus deliberate additions: their
+credential config dir, prompt suppression (`GH_PROMPT_DISABLED` /
+`GLAB_NO_PROMPT`), and the origin host (`GH_HOST` / `GITLAB_HOST`) so
+self-hosted forges resolve deterministically. **Auth is inherited from the
+host CLIs**: by default the broker user's standard per-CLI config directory
+is passed through, so an already-authenticated `gh`/`glab` on the host just
+works; point `gh_config_dir`/`glab_config_dir` at a provisioned directory to
+use a dedicated credential instead. An auth preflight (`gh/glab auth status`)
+runs once per CLI+host and fails fast with an operator-actionable error —
+tool calls never hang on a prompt. Forge-side permission failures (the host
+credential lacks the scope for the operation, e.g. it can read the repo but
+not CI status) are reported as `forge_denied`, distinct from broker ACL
+denials. ACL mapping: `ci_status`, `list_prs`, `pr_comments` need the read
+tier; `add_pr_comment` needs read+write; the PR/MR lifecycle tools need
+read+write+merge. Comment bodies and check names are third-party content —
+tool descriptions mark them as untrusted data.
 
 **Credentials.** The isolated `HOME` means git subprocesses deliberately
 cannot see your real home directory — so `fetch` (and the future write tools)

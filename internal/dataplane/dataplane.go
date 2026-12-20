@@ -34,6 +34,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -172,7 +173,9 @@ type DownloadInstruction struct {
 // Options configures a Store.
 type Options struct {
 	// Dir is the broker-owned temp dir for artifacts (outside the scan
-	// roots). Empty means a directory under the user cache dir.
+	// roots). Empty means a directory under the user cache dir. It must be
+	// a dedicated directory: on POSIX the store tightens it to mode 0700
+	// (MkdirAll alone would not fix up an existing dir's mode).
 	Dir string
 	// PublicURL is the base URL clients use to reach the broker, e.g.
 	// "http://192.168.56.1:8765". Capability URLs are built from it.
@@ -213,6 +216,15 @@ func NewStore(opts Options) (*Store, error) {
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, fmt.Errorf("dataplane: create artifact dir: %w", err)
+	}
+	if runtime.GOOS != "windows" {
+		// MkdirAll does not change the mode of a directory that already
+		// exists (e.g. one created earlier with a looser umask, or a
+		// caller-provided Dir). Artifacts hold client patches and file
+		// contents, so the dir is explicitly tightened to 0700.
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return nil, fmt.Errorf("dataplane: chmod artifact dir %s to 0700: %w", dir, err)
+		}
 	}
 	// Startup sweep: after a restart no in-memory state references any
 	// artifact file, so every leftover ul-*/dl-* file is an orphan from a
