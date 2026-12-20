@@ -1,0 +1,28 @@
+# GoReleaser configuration. Docs: https://goreleaser.com/customization/
+# Pre-release: tag v0.1.0-rc.1 (suffix marks it as a GitHub pre-release).
+# Stable:      tag v0.1.0.
+version: 2
+
+builds:
+  - main: ./cmd/git-broker-mcp
+    binary: git-broker-mcp
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.Version={{ .Version }}
+
+# Default archive formats already do the right thing (tar.gz everywhere,
+# zip on Windows), so no archives: section is needed.
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: github
