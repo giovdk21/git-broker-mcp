@@ -190,6 +190,24 @@ func (e *Executor) resolve(cli CLI) (string, error) {
 	return path, err
 }
 
+// Binary returns the resolved CLI binary path (configured forge.*_binary
+// override, else PATH lookup), with the same caching as resolve — including
+// cached failures, so availability is a startup-time snapshot: installing a
+// CLI while the broker runs requires a restart to be picked up.
+func (e *Executor) Binary(cli CLI) (string, error) {
+	return e.resolve(cli)
+}
+
+// Available reports whether the CLI binary is discovered on this host
+// (configured override or PATH lookup). The broker advertises this per repo
+// in list_repos (forge_cli_available) so clients know whether the merge
+// tier can work for a repo of the matching forge before calling it. Binary
+// presence only — credential auth is still verified per call (preflight).
+func (e *Executor) Available(cli CLI) bool {
+	_, err := e.resolve(cli)
+	return err == nil
+}
+
 // configDir returns the CLI's credential config directory: the configured
 // override, else the broker user's standard per-CLI directory so the host's
 // existing CLI auth is inherited.

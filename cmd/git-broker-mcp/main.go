@@ -4,8 +4,8 @@
 //
 // Subcommands:
 //
-//	git-broker-mcp serve  --config-file broker.json   (default; long-running server)
-//	git-broker-mcp config                        (one-shot config UI, not yet implemented)
+//	git-broker-mcp serve  --config-file config.json   (default; long-running server)
+//	git-broker-mcp config [--config-file config.json] [--no-browser]  (one-shot config UI)
 package main
 
 import (
@@ -13,12 +13,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -26,6 +28,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/audit"
 	"github.com/giovdk21/git-broker-mcp/internal/auth"
 	"github.com/giovdk21/git-broker-mcp/internal/config"
+	"github.com/giovdk21/git-broker-mcp/internal/configui"
 	"github.com/giovdk21/git-broker-mcp/internal/dataplane"
 	"github.com/giovdk21/git-broker-mcp/internal/forge"
 	"github.com/giovdk21/git-broker-mcp/internal/gitx"
@@ -50,24 +53,88 @@ func run(args []string) int {
 	case "serve":
 		return runServe(args)
 	case "config":
-		defaultPath, err := config.DefaultPath()
-		if err != nil {
-			defaultPath = "broker.json"
-		}
-		fmt.Fprintf(os.Stderr, "git-broker-mcp config: the one-shot config UI is not yet implemented; it will edit %s by default\n", defaultPath)
-		fmt.Fprintln(os.Stderr, "for now, create or edit the JSON file directly (see README)")
-		return 1
+		return runConfig(args)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown subcommand %q (want: serve, config)\n", cmd)
 		return 2
 	}
 }
 
+// runConfig runs the one-shot web config editor: bind 127.0.0.1 on an
+// ephemeral port, print + auto-open the tokened URL, and exit after save,
+// ~5 minutes idle, or Ctrl-C.
+func runConfig(args []string) int {
+	flags := flag.NewFlagSet("config", flag.ContinueOnError)
+	defaultPath, err := config.DefaultPath()
+	if err != nil {
+		defaultPath = "config.json"
+	}
+	configPath := flags.String("config-file", defaultPath, "path to the JSON config file (created on save when missing)")
+	noBrowser := flags.Bool("no-browser", false, "do not auto-open the browser; print the URL instead")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+
+	// Audit log: the existing config's audit.path when present, else the
+	// default sibling of the config file. Config changes are audit events.
+	auditPath := filepath.Join(filepath.Dir(*configPath), "audit.jsonl")
+	author := "config-editor"
+	if cfg, err := config.Load(*configPath); err == nil {
+		if cfg.Audit.Path != "" {
+			auditPath = cfg.Audit.Path
+		}
+		author = cfg.HostIdentity.String()
+	}
+	auditLog, err := audit.Open(auditPath, author)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: warning: audit log unavailable (%v); config changes will not be audited\n", err)
+		auditLog = audit.New(io.Discard, author)
+	}
+	defer auditLog.Close()
+
+	editor, err := configui.New(configui.Options{ConfigPath: *configPath, Audit: auditLog})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: config: %v\n", err)
+		return 1
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: config: listen: %v\n", err)
+		return 1
+	}
+	url := "http://" + ln.Addr().String() + "/" + editor.PathToken() + "/"
+	fmt.Fprintf(os.Stderr, "config editor: %s\n", url)
+	fmt.Fprintf(os.Stderr, "editing %s — the editor exits after save, ~5 minutes idle, or Ctrl-C\n", *configPath)
+	if !*noBrowser {
+		if err := configui.OpenBrowser(url); err != nil {
+			fmt.Fprintf(os.Stderr, "could not open a browser automatically (%v) — open the URL above manually\n", err)
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	reason, err := editor.Run(ctx, ln)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: config: %v\n", err)
+		return 1
+	}
+	switch reason {
+	case "saved":
+		fmt.Printf("configuration saved to %s — restart the broker to apply\n", *configPath)
+	case "idle":
+		fmt.Fprintln(os.Stderr, "no activity for 5 minutes — exiting without saving")
+	default:
+		fmt.Fprintln(os.Stderr, "exiting without saving")
+	}
+	return 0
+}
+
 func runServe(args []string) int {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	defaultPath, err := config.DefaultPath()
 	if err != nil {
-		defaultPath = "broker.json"
+		defaultPath = "config.json"
 	}
 	configPath := flags.String("config-file", defaultPath, "path to the JSON config file")
 	if err := flags.Parse(args); err != nil {
@@ -78,7 +145,7 @@ func runServe(args []string) int {
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			fmt.Fprintf(os.Stderr, "git-broker-mcp: config file not found: %s\n", *configPath)
-			fmt.Fprintln(os.Stderr, "create it there, pass --config-file <path>, or run `git-broker-mcp config` (one-shot editor, not yet implemented)")
+			fmt.Fprintln(os.Stderr, "create it with `git-broker-mcp config` (one-shot editor; saves create the file), or pass --config-file <path>")
 			return 1
 		}
 		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
@@ -159,6 +226,18 @@ func runServe(args []string) int {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
 		return 1
+	}
+
+	// Forge CLI auto-discovery: resolve gh/glab now (configured override or
+	// PATH lookup) so availability is logged at startup and advertised per
+	// repo in list_repos. A missing CLI never blocks the broker — repos of
+	// the other forge (or git-only) keep working.
+	for _, cli := range []forge.CLI{forge.CLIGH, forge.CLIGLab} {
+		if path, err := forgeExec.Binary(cli); err == nil {
+			slog.Info("forge CLI discovered", "cli", cli, "path", path)
+		} else {
+			slog.Info("forge CLI not found", "cli", cli, "note", "merge-tier tools for repos of the matching forge will refuse until it is installed on PATH or set via forge."+string(cli)+"_binary")
+		}
 	}
 
 	// Data plane: out-of-band upload/download endpoints for bulk data

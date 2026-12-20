@@ -42,9 +42,9 @@ your user profile —
 
 | OS | Default config path |
 |---|---|
-| Windows | `%APPDATA%\git-broker-mcp\broker.json` |
-| macOS | `~/Library/Application Support/git-broker-mcp/broker.json` |
-| Linux | `~/.config/git-broker-mcp/broker.json` |
+| Windows | `%APPDATA%\git-broker-mcp\config.json` |
+| macOS | `~/Library/Application Support/git-broker-mcp/config.json` |
+| Linux | `~/.config/git-broker-mcp/config.json` |
 
 Override with `--config-file <path>` if you keep it elsewhere — the flag only
 picks the path, it never creates the file. **If the config file does not
@@ -53,7 +53,7 @@ exist yet**, create it by hand from the example below, or run
 implemented): it edits this same default path and, on save, creates the
 file if it is missing or updates it if present. The config file is JSON. On
 POSIX it must be mode `0600` (the broker refuses to start otherwise:
-`chmod 600 broker.json`). On Windows the user-profile location above keeps
+`chmod 600 config.json`). On Windows the user-profile location above keeps
 it out of other users' reach. Minimal example:
 
 ```json

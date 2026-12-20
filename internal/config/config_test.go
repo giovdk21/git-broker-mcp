@@ -48,7 +48,7 @@ func validConfig(t *testing.T) *Config {
 
 func writeConfigFile(t *testing.T, cfg *Config) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "broker.json")
+	path := filepath.Join(t.TempDir(), "config.json")
 	data, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
@@ -72,8 +72,8 @@ func TestDefaultPath(t *testing.T) {
 	if !filepath.IsAbs(p) {
 		t.Errorf("DefaultPath() = %q, want absolute", p)
 	}
-	if filepath.Base(p) != "broker.json" {
-		t.Errorf("DefaultPath() = %q, want base name broker.json", p)
+	if filepath.Base(p) != "config.json" {
+		t.Errorf("DefaultPath() = %q, want base name config.json", p)
 	}
 	if dir := filepath.Base(filepath.Dir(p)); dir != "git-broker-mcp" {
 		t.Errorf("DefaultPath() = %q, want parent dir git-broker-mcp", p)
@@ -208,7 +208,7 @@ func TestLoadRefusesWorldReadable(t *testing.T) {
 func TestSaveRoundTrip(t *testing.T) {
 	cfg := validConfig(t)
 	dir := t.TempDir()
-	path := filepath.Join(dir, "broker.json")
+	path := filepath.Join(dir, "config.json")
 
 	// Save twice: the second save must atomically replace the first
 	// (exercises rename-over-existing on all platforms).
@@ -248,7 +248,60 @@ func TestSaveRoundTrip(t *testing.T) {
 func TestSaveRejectsInvalid(t *testing.T) {
 	cfg := validConfig(t)
 	cfg.Server.Listen = ""
-	if err := Save(filepath.Join(t.TempDir(), "broker.json"), cfg); err == nil {
+	if err := Save(filepath.Join(t.TempDir(), "config.json"), cfg); err == nil {
 		t.Error("expected validation error from Save")
+	}
+}
+
+// TestSavePreservesExplicitEmptyDeny guards the semantic difference between
+// an absent deny list (main/master default applies) and an explicit
+// "deny": [] (protects nothing) across a save round-trip.
+func TestSavePreservesExplicitEmptyDeny(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+
+	// Explicit empty deny: protects nothing.
+	explicit := validConfig(t)
+	id := ""
+	for k := range explicit.Tokens {
+		id = k
+	}
+	tok := explicit.Tokens[id]
+	tok.Push = &PushRules{Deny: []string{}}
+	explicit.Tokens[id] = tok
+	if err := Save(path, explicit); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"deny": []`) {
+		t.Errorf("saved config lost the explicit empty deny:\n%s", data)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	g := got.Tokens[id]
+	if g.Push == nil || g.Push.Deny == nil || len(g.Push.Deny) != 0 {
+		t.Errorf("reloaded deny = %+v, want explicit empty (non-nil)", g.Push)
+	}
+
+	// Absent deny: the default must stay absent (nil) after a round-trip.
+	absent := validConfig(t)
+	tok = absent.Tokens[id]
+	tok.Push = &PushRules{Allow: []string{"feature/*"}}
+	absent.Tokens[id] = tok
+	if err := Save(path, absent); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	got, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	g = got.Tokens[id]
+	if g.Push == nil || g.Push.Deny != nil {
+		t.Errorf("reloaded deny = %+v, want absent (nil)", g.Push)
 	}
 }

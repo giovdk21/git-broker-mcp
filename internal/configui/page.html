@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>git-broker-mcp — config editor</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --border: #e4e7ec; --text: #1c2330;
+    --muted: #667085; --accent: #2f6fed; --accent-soft: #e9effd; --danger: #b42318;
+    --danger-soft: #fdecea; --warn: #93370d; --warn-soft: #fdf3e7;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  :root[data-theme="dark"] {
+    --bg: #131519; --card: #1b1e24; --border: #2c313a; --text: #e6e9ee;
+    --muted: #98a2b3; --accent: #7aa2ff; --accent-soft: #232f45; --danger: #ff8a80;
+    --danger-soft: #3a2224; --warn: #f5b073; --warn-soft: #3a2c1e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #131519; --card: #1b1e24; --border: #2c313a; --text: #e6e9ee;
+      --muted: #98a2b3; --accent: #7aa2ff; --accent-soft: #232f45; --danger: #ff8a80;
+      --danger-soft: #3a2224; --warn: #f5b073; --warn-soft: #3a2c1e;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    padding: 36px 20px 140px;
+  }
+  .wrap { max-width: 760px; margin: 0 auto; }
+  header { margin-bottom: 20px; }
+  h1 { font-size: 20px; margin: 0 0 2px; letter-spacing: -0.01em; }
+  h1 .badge {
+    font-size: 11px; font-weight: 600; vertical-align: middle; margin-left: 8px;
+    color: var(--accent); background: var(--accent-soft); border-radius: 20px;
+    padding: 2px 10px; letter-spacing: 0.02em; text-transform: uppercase;
+  }
+  header p { margin: 0; color: var(--muted); font-size: 13px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 20px 22px; margin-bottom: 16px;
+  }
+  h2 { font-size: 15px; margin: 0 0 4px; display: flex; align-items: center; gap: 10px; }
+  .step {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 24px; height: 24px; border-radius: 50%; flex: none;
+    background: var(--accent-soft); color: var(--accent);
+    font-size: 13px; font-weight: 650;
+  }
+  .hint { color: var(--muted); font-size: 13px; margin: 6px 0 14px; }
+  .note {
+    color: var(--muted); font-size: 12px; margin: 12px 0 0;
+    border-top: 1px dashed var(--border); padding-top: 10px;
+  }
+  button {
+    font: inherit; font-size: 14px; cursor: pointer; border-radius: 8px;
+    border: 1px solid var(--border); background: var(--card); color: var(--text);
+    padding: 7px 14px;
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary {
+    background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600;
+  }
+  button.primary:hover { filter: brightness(1.08); color: #fff; }
+  button.primary:disabled { opacity: 0.45; cursor: not-allowed; filter: none; }
+  button:disabled:hover { border-color: var(--border); color: var(--text); }
+  button.link {
+    border: none; background: none; color: var(--accent); padding: 7px 4px;
+    font-size: 13px; text-decoration: underline; text-underline-offset: 3px;
+  }
+  button.small { font-size: 12.5px; padding: 4px 10px; }
+  select {
+    font: 13px system-ui, sans-serif; color: var(--text); background: var(--bg);
+    border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px;
+  }
+  input[type="text"], input:not([type]), input[type="number"], textarea {
+    font: 13px var(--mono); color: var(--text); background: var(--bg);
+    border: 1px solid var(--border); border-radius: 7px; padding: 6px 10px;
+  }
+  textarea { width: 100%; min-height: 60px; resize: vertical; }
+  input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+
+  #error-banner {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 100;
+    background: var(--danger-soft); color: var(--danger);
+    border-bottom: 1px solid var(--danger);
+    padding: 10px 20px; font: 13px/1.5 var(--mono); white-space: pre-wrap;
+  }
+  #theme-toggle {
+    position: fixed; top: 14px; right: 16px; z-index: 50;
+    width: 36px; height: 36px; border-radius: 50%; padding: 0;
+    font-size: 16px; line-height: 1;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  .roots { list-style: none; margin: 14px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+  .roots:empty { display: none; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 8px; font-size: 13px;
+    background: var(--accent-soft); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 5px 6px 5px 12px;
+    font-family: var(--mono);
+  }
+  .chip button {
+    border: none; background: none; padding: 0 6px; color: var(--muted);
+    font-size: 15px; line-height: 1; border-radius: 4px;
+  }
+  .chip button:hover { color: var(--danger); }
+  #root-status { font-size: 13px; color: var(--muted); margin: 10px 0 0; min-height: 1em; }
+  .typed-row { display: flex; gap: 8px; margin-top: 10px; align-items: center; flex-wrap: wrap; }
+  .typed-row input { flex: 1; min-width: 240px; }
+
+  .token-cards { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+  .token-card {
+    border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .token-card .row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  .token-card .name { width: 200px; font-weight: 600; }
+  .token-card .secret { font: 12.5px var(--mono); color: var(--muted); display: inline-flex; gap: 8px; align-items: center; }
+  .token-card details { font-size: 12.5px; color: var(--muted); }
+  .token-card details summary { cursor: pointer; user-select: none; }
+  .token-card details .push-grid { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+  .token-card details label { display: flex; gap: 6px; align-items: center; font-size: 12.5px; }
+  .add-row { display: flex; gap: 8px; margin-top: 12px; align-items: center; flex-wrap: wrap; }
+  .add-row input { width: 220px; }
+
+  .repo-row { padding: 14px 0 24px; border-top: 1px solid var(--border); }
+  .repo-row:first-child { border-top: none; }
+  .repo-head {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    cursor: pointer; user-select: none; padding: 2px 0;
+  }
+  .repo-head:hover .id { color: var(--accent); }
+  .repo-head .chevron { color: var(--muted); font-size: 11px; width: 14px; flex: none; }
+  .repo-head .id { font-family: var(--mono); font-size: 13.5px; font-weight: 550; }
+  .repo-head .path { font-size: 12px; color: var(--muted); }
+  .repo-toolbar { display: flex; gap: 16px; justify-content: flex-end; margin: -6px 0 10px; }
+  .forge {
+    display: inline-block; font-size: 10.5px; font-weight: 600; margin-left: 8px;
+    padding: 1px 7px; border-radius: 20px; vertical-align: 1px;
+    background: var(--bg); border: 1px solid var(--border); color: var(--muted);
+  }
+  .forge.github { color: #6e40c9; border-color: currentColor; }
+  .forge.gitlab { color: #e24329; border-color: currentColor; }
+  .token-grants {
+    display: flex; flex-direction: column; gap: 6px;
+    margin: 8px 0 0 2px; padding-left: 14px; border-left: 2px solid var(--border);
+  }
+  .grant-group {
+    display: flex; align-items: center; gap: 14px;
+    border: 1px solid var(--border); border-radius: 8px; padding: 5px 12px;
+    width: fit-content;
+  }
+  .grant-group .tname { font: 12.5px var(--mono); color: var(--muted); min-width: 150px; }
+  .grant-group label {
+    display: inline-flex; gap: 4px; align-items: center;
+    font-size: 12.5px; cursor: pointer; user-select: none;
+  }
+  .legend {
+    font-size: 12.5px; color: var(--muted); margin: 0 0 12px;
+    padding: 8px 12px; background: var(--bg);
+    border: 1px solid var(--border); border-radius: 8px;
+  }
+  .legend strong { color: var(--text); font-family: var(--mono); font-size: 12px; }
+  .legend span { display: block; }
+  .legend span + span { margin-top: 4px; }
+  .grant-group.none { opacity: 0.55; }
+  .bulk-bar {
+    display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    margin: 4px 0 12px; padding: 10px 12px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 9px;
+  }
+  .bulk-bar span { font-size: 12.5px; color: var(--muted); }
+  .empty { color: var(--muted); font-size: 13.5px; padding: 14px 0 4px; }
+
+  #save-bar {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    background: var(--card); border-top: 1px solid var(--border);
+    padding: 14px 20px;
+  }
+  #save-bar .wrap { display: flex; align-items: center; gap: 14px; }
+  #save-bar .hint { margin: 0; font-size: 12.5px; }
+  .warn-box {
+    background: var(--warn-soft); color: var(--warn); border: 1px solid var(--warn);
+    border-radius: 8px; padding: 10px 14px; font-size: 13px; margin: 10px 0;
+  }
+  .ok-box {
+    background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent);
+    border-radius: 8px; padding: 10px 14px; font-size: 13px; margin: 10px 0;
+  }
+  details.advanced summary {
+    cursor: pointer; user-select: none; font-size: 15px; font-weight: 600;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .adv-grid {
+    display: grid; grid-template-columns: 190px 1fr; gap: 8px 12px;
+    margin-top: 14px; align-items: center; font-size: 13px;
+  }
+  .adv-grid label { color: var(--muted); font-family: var(--mono); font-size: 12px; }
+  .adv-grid input, .adv-grid select, .adv-grid textarea { width: 100%; }
+  .adv-grid .full { grid-column: 1 / -1; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="error-banner" hidden></div>
+<button id="theme-toggle" type="button" title="Theme"></button>
+
+<div class="wrap">
+  <header>
+    <h1>git-broker-mcp <span class="badge">config editor</span></h1>
+    <p id="header-sub"></p>
+  </header>
+
+  <div id="saved-banner" class="ok-box" hidden>
+    Configuration saved — this editor now exits. Restart the broker to apply.
+  </div>
+  <div id="scan-error" class="warn-box" hidden></div>
+
+  <!-- Block 1: scan roots -->
+  <section class="card">
+    <h2><span class="step">1</span> Scan roots</h2>
+    <p class="hint">Folders that contain git repositories. Each root is scanned up to the configured depth; every repo found appears in block 3. The folder dialog is opened by the broker process itself (browsers cannot reveal absolute paths to a page) — or type/paste a path.</p>
+    <button id="add-folder" type="button">＋ Add folder…</button>
+    <div class="typed-row">
+      <input id="typed-root" type="text" placeholder="or type an absolute path, e.g. /srv/repos or D:\code" spellcheck="false" autocomplete="off">
+      <button type="button" class="small" id="add-typed-btn">Add path</button>
+    </div>
+    <ul class="roots" id="roots-list"></ul>
+    <p id="root-status"></p>
+  </section>
+
+  <!-- Block 2: tokens -->
+  <section class="card" id="tokens-card" hidden>
+    <h2><span class="step">2</span> Tokens</h2>
+    <p class="hint">One token per client credential. Permissions are assigned per repository in block 3. Secrets are generated automatically and shown masked — revealing one is recorded in the audit log.</p>
+    <div id="tokens-body"></div>
+    <div class="add-row">
+      <input id="new-token-name" type="text" placeholder="new token id, e.g. agent-trusted" spellcheck="false" autocomplete="off">
+      <button type="button" class="small" id="add-token-btn">Add token</button>
+    </div>
+  </section>
+
+  <!-- Block 3: repositories (repo-centric permission editing) -->
+  <section class="card" id="repos-card" hidden>
+    <h2><span class="step">3</span> Repositories &amp; access</h2>
+    <p class="hint" id="scan-status"></p>
+    <div class="legend">
+      <span><strong>read</strong> — view the repo: status, log, diff, file contents, branches</span>
+      <span><strong>write</strong> — everything in read, plus commit &amp; push changes</span>
+      <span><strong>merge</strong> — everything in write, plus create / approve / merge PRs &amp; MRs</span>
+    </div>
+    <div class="bulk-bar" id="bulk-bar" hidden>
+      <span>Bulk set for all repos:</span>
+      <select id="bulk-token"></select>
+      <select id="bulk-tier">
+        <option value="">no access</option>
+        <option value="read">read</option>
+        <option value="read+write">read+write</option>
+        <option value="read+write+merge">read+write+merge</option>
+      </select>
+      <button type="button" class="small" id="bulk-apply">Apply</button>
+    </div>
+    <div class="repo-toolbar" id="repo-toolbar" hidden>
+      <button type="button" class="link" id="expand-all">Expand all</button>
+      <button type="button" class="link" id="collapse-all">Collapse all</button>
+    </div>
+    <div id="repos-body"></div>
+  </section>
+
+  <!-- Advanced: infrequently-changed fields -->
+  <section class="card">
+    <details class="advanced" id="advanced-details">
+      <summary><span class="step">⚙</span> Advanced (server, identity, audit, git/forge tuning)</summary>
+      <p class="hint">Written to broker.json as-is. Fields not shown here (forge_overrides, forge config dirs) are preserved untouched from the existing file.</p>
+      <div class="adv-grid">
+        <label for="adv-listen">server.listen</label>
+        <input id="adv-listen" type="text" spellcheck="false">
+        <label for="adv-endpoint">server.endpoint</label>
+        <input id="adv-endpoint" type="text" spellcheck="false">
+        <label for="adv-origins">server.allowed_origins</label>
+        <textarea id="adv-origins" spellcheck="false" placeholder="one origin per line (empty = no Origin check)"></textarea>
+        <label for="adv-public-url">server.public_url</label>
+        <input id="adv-public-url" type="text" spellcheck="false" placeholder="optional; derived from listen when empty">
+        <label for="adv-host-name">host_identity.name</label>
+        <input id="adv-host-name" type="text" spellcheck="false">
+        <label for="adv-host-email">host_identity.email</label>
+        <input id="adv-host-email" type="text" spellcheck="false">
+        <label for="adv-audit-path">audit.path</label>
+        <input id="adv-audit-path" type="text" spellcheck="false">
+        <label for="adv-max-depth">scan.max_depth</label>
+        <input id="adv-max-depth" type="number" min="0" max="20">
+        <label for="adv-exclude">scan.exclude</label>
+        <textarea id="adv-exclude" spellcheck="false" placeholder="one glob per line, e.g. **/node_modules/**"></textarea>
+        <label for="adv-git-binary">git.binary</label>
+        <input id="adv-git-binary" type="text" spellcheck="false" placeholder="optional absolute path; empty = PATH lookup">
+        <label for="adv-git-home">git.home_dir</label>
+        <input id="adv-git-home" type="text" spellcheck="false" placeholder="optional absolute path (credentials Home)">
+        <label for="adv-git-timeout">git.timeout_seconds</label>
+        <input id="adv-git-timeout" type="number" min="0">
+        <label for="adv-git-fetch-timeout">git.fetch_timeout_seconds</label>
+        <input id="adv-git-fetch-timeout" type="number" min="0">
+        <label for="adv-git-throttle">git.fetch_throttle_seconds</label>
+        <input id="adv-git-throttle" type="number" min="0">
+        <label for="adv-gh-binary">forge.gh_binary</label>
+        <input id="adv-gh-binary" type="text" spellcheck="false" placeholder="optional absolute path">
+        <label for="adv-glab-binary">forge.glab_binary</label>
+        <input id="adv-glab-binary" type="text" spellcheck="false" placeholder="optional absolute path">
+        <label for="adv-merge-method">forge.merge_method</label>
+        <select id="adv-merge-method">
+          <option value="">default (merge)</option>
+          <option value="merge">merge</option>
+          <option value="squash">squash</option>
+          <option value="rebase">rebase</option>
+        </select>
+        <label for="adv-delete-branch">forge.delete_branch</label>
+        <span><input id="adv-delete-branch" type="checkbox"> delete source branch after merge (default)</span>
+        <label for="adv-forge-timeout">forge.timeout_seconds</label>
+        <input id="adv-forge-timeout" type="number" min="0">
+      </div>
+    </details>
+  </section>
+</div>
+
+<div id="save-bar" hidden>
+  <div class="wrap">
+    <button type="button" class="primary" id="save-btn">Save configuration</button>
+    <span class="hint" id="save-hint"></span>
+  </div>
+</div>
+
+<script>
+'use strict';
+const STATE = {{.StateJSON}};
+
+/* ---------- helpers ---------- */
+const $ = id => document.getElementById(id);
+const API = location.pathname; // the tokened base path, ends with '/'
+
+function showError(msg) {
+  const b = $('error-banner');
+  b.hidden = false;
+  b.textContent = 'Error: ' + msg;
+}
+function hideError() { $('error-banner').hidden = true; }
+window.addEventListener('error', e => showError(e.message));
+window.addEventListener('unhandledrejection', e => showError('Promise rejection: ' + (e.reason && e.reason.message || e.reason)));
+
+async function api(path, body) {
+  const res = await fetch(API + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body || {}),
+  });
+  let data = {};
+  try { data = await res.json(); } catch { /* non-JSON */ }
+  if (!res.ok) {
+    const msg = data.error || (data.errors || []).join('\n') || ('HTTP ' + res.status);
+    throw new Error(msg);
+  }
+  return data;
+}
+
+function genSecret() {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+}
+
+/* ---------- theme: system default + manual toggle ---------- */
+const THEME_KEY = 'gbm-config-theme';
+let themeMode = 'auto';
+try {
+  const stored = localStorage.getItem(THEME_KEY);
+  if (stored === 'light' || stored === 'dark' || stored === 'auto') themeMode = stored;
+} catch { /* ignore */ }
+function applyTheme() {
+  const root = document.documentElement;
+  if (themeMode === 'auto') root.removeAttribute('data-theme');
+  else root.setAttribute('data-theme', themeMode);
+  const btn = $('theme-toggle');
+  const icons = { auto: '◐', light: '☀', dark: '☾' };
+  const names = { auto: 'system', light: 'light', dark: 'dark' };
+  btn.textContent = icons[themeMode];
+  btn.title = 'Theme: ' + names[themeMode] + ' — click to cycle system / light / dark';
+}
+$('theme-toggle').addEventListener('click', () => {
+  themeMode = themeMode === 'auto' ? 'light' : themeMode === 'light' ? 'dark' : 'auto';
+  try { localStorage.setItem(THEME_KEY, themeMode); } catch { /* ignore */ }
+  applyTheme();
+});
+applyTheme();
+
+/* ---------- tier helpers (hierarchy: write ⇒ read, merge ⇒ write+read) ---------- */
+function permsOfTier(tier) {
+  return {
+    read: !!tier,
+    write: tier === 'read+write' || tier === 'read+write+merge',
+    merge: tier === 'read+write+merge',
+  };
+}
+function tierOfPerms(p) {
+  if (p.merge) return 'read+write+merge';
+  if (p.write) return 'read+write';
+  if (p.read) return 'read';
+  return null;
+}
+function setPerm(perms, perm, checked) {
+  if (perm === 'read') {
+    perms.read = checked;
+    if (!checked) { perms.write = false; perms.merge = false; }
+  } else if (perm === 'write') {
+    perms.write = checked;
+    if (checked) perms.read = true; else perms.merge = false;
+  } else if (perm === 'merge') {
+    perms.merge = checked;
+    if (checked) { perms.write = true; perms.read = true; }
+  }
+}
+
+/* ---------- state ---------- */
+const state = {
+  roots: (STATE.roots || []).slice(),
+  repos: (STATE.repos || []).slice(),
+  tokens: (STATE.tokens || []).map(t => ({
+    id: t.id,
+    existing_id: t.existing_id || t.id,
+    has_secret: !!t.has_secret,
+    secret: '',           // only new tokens carry their secret client-side
+    push: t.push || null, // {allow: [], deny: null|[...], force_push: bool}
+  })),
+  grants: STATE.grants || {}, // repo id → token id → tier string
+  collapsed: new Set(),
+  saved: false,
+};
+
+function tokenById(id) { return state.tokens.find(t => t.id === id); }
+function grantsFor(repoId) {
+  if (!state.grants[repoId]) state.grants[repoId] = {};
+  return state.grants[repoId];
+}
+
+/* ---------- header ---------- */
+$('header-sub').textContent =
+  (STATE.config_existed ? 'Editing ' : 'Creating ') + STATE.config_path +
+  ' — saves are atomic (mode 0600); this editor exits after save or ~5 minutes idle.';
+if (STATE.scan_error) {
+  const box = $('scan-error');
+  box.hidden = false;
+  box.textContent = 'Initial scan failed: ' + STATE.scan_error + ' — fix the roots and rescan.';
+}
+
+/* ---------- block 1: roots ---------- */
+function setRootStatus(msg) { $('root-status').textContent = msg; }
+
+function renderRoots() {
+  const ul = $('roots-list');
+  ul.innerHTML = '';
+  for (const r of state.roots) {
+    const li = document.createElement('li');
+    li.className = 'chip';
+    li.textContent = r;
+    const x = document.createElement('button');
+    x.type = 'button'; x.title = 'Remove root'; x.textContent = '×';
+    x.addEventListener('click', () => removeRoot(r));
+    li.appendChild(x);
+    ul.appendChild(li);
+  }
+  const has = state.roots.length > 0;
+  $('tokens-card').hidden = !has;
+  $('repos-card').hidden = !has;
+  $('save-bar').hidden = !has;
+}
+
+function addRoot(path) {
+  path = (path || '').trim();
+  if (!path) return;
+  if (state.roots.includes(path)) { setRootStatus('“' + path + '” is already added.'); return; }
+  hideError();
+  state.roots.push(path);
+  renderRoots();
+  setRootStatus('Root added: ' + path + ' — scanning…');
+  rescan();
+}
+
+function removeRoot(path) {
+  state.roots = state.roots.filter(r => r !== path);
+  renderRoots();
+  setRootStatus('');
+  rescan();
+}
+
+$('add-folder').addEventListener('click', async () => {
+  hideError();
+  setRootStatus('Opening the folder dialog on the host…');
+  try {
+    const res = await api('api/pick-folder', {});
+    if (res.cancelled) { setRootStatus('Folder dialog cancelled.'); return; }
+    addRoot(res.path);
+  } catch (e) {
+    setRootStatus('');
+    showError('Folder dialog failed: ' + e.message + ' — type or paste the path below instead.');
+    $('typed-root').focus();
+  }
+});
+
+$('add-typed-btn').addEventListener('click', () => {
+  addRoot($('typed-root').value);
+  $('typed-root').value = '';
+});
+$('typed-root').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { addRoot($('typed-root').value); $('typed-root').value = ''; }
+});
+
+/* ---------- scanning (server-side, same rules as serve) ---------- */
+async function rescan() {
+  if (state.saved) return;
+  try {
+    const res = await api('api/scan', {
+      roots: state.roots,
+      max_depth: readAdvanced().max_depth,
+      exclude: readAdvanced().exclude,
+    });
+    state.repos = res.repos || [];
+    pruneGrants();
+    renderScanStatus(state.repos.length === 0
+      ? 'No git repositories found in the selected roots. New repos start with no access — grant some below.'
+      : state.repos.length + (state.repos.length === 1 ? ' repository' : ' repositories') +
+        ' found. New repos start with no access — grant some below.');
+    setRootStatus(state.roots.length + (state.roots.length === 1 ? ' root' : ' roots') + ' selected.');
+  } catch (e) {
+    showError('Scan failed: ' + e.message);
+    renderScanStatus('Scan failed — see the error banner above.');
+  }
+  renderAll();
+}
+
+function pruneGrants() {
+  const ids = new Set(state.repos.map(r => r.id));
+  for (const key of Object.keys(state.grants)) {
+    if (!ids.has(key)) delete state.grants[key];
+  }
+  for (const r of state.repos) grantsFor(r.id);
+}
+
+function renderScanStatus(msg) { $('scan-status').textContent = msg; }
+
+/* ---------- block 2: tokens ---------- */
+function addToken(name) {
+  name = (name || '').trim();
+  if (!name) return;
+  if (tokenById(name)) { showError('Token “' + name + '” already exists.'); return; }
+  hideError();
+  state.tokens.push({ id: name, existing_id: '', has_secret: false, secret: genSecret(), push: null });
+  renderAll();
+}
+
+function removeToken(id) {
+  state.tokens = state.tokens.filter(t => t.id !== id);
+  for (const g of Object.values(state.grants)) delete g[id];
+  renderAll();
+}
+
+function renameToken(t, newId) {
+  newId = (newId || '').trim();
+  if (!newId || newId === t.id) return false;
+  if (tokenById(newId)) { showError('Token “' + newId + '” already exists.'); return false; }
+  hideError();
+  const oldId = t.id;
+  t.id = newId;
+  for (const g of Object.values(state.grants)) {
+    if (g[oldId]) { g[newId] = g[oldId]; delete g[oldId]; }
+  }
+  return true;
+}
+
+$('add-token-btn').addEventListener('click', () => {
+  addToken($('new-token-name').value);
+  $('new-token-name').value = '';
+});
+$('new-token-name').addEventListener('keydown', e => {
+  if (e.key === 'Enter') { addToken($('new-token-name').value); $('new-token-name').value = ''; }
+});
+
+async function revealSecret(t, textEl, btnEl) {
+  const shown = textEl.dataset.shown === '1';
+  if (shown) {
+    textEl.textContent = 'secret: ••••••••';
+    textEl.dataset.shown = '0';
+    btnEl.textContent = 'reveal';
+    return;
+  }
+  try {
+    // The reveal is audit-logged server-side. New tokens carry their
+    // secret client-side; existing ones are fetched from the loaded config.
+    const res = await api('api/reveal', { token_id: t.id, secret: t.secret || undefined });
+    textEl.textContent = 'secret: ' + res.secret;
+    textEl.dataset.shown = '1';
+    btnEl.textContent = 'hide';
+  } catch (e) {
+    showError('Reveal failed: ' + e.message);
+  }
+}
+
+function renderTokens() {
+  const card = $('tokens-card');
+  card.hidden = state.roots.length === 0;
+  if (card.hidden) return;
+  const body = $('tokens-body');
+  body.innerHTML = '';
+  const wrap = document.createElement('div');
+  wrap.className = 'token-cards';
+  for (const t of state.tokens) {
+    const cardEl = document.createElement('div');
+    cardEl.className = 'token-card';
+
+    const row = document.createElement('div');
+    row.className = 'row';
+
+    const name = document.createElement('input');
+    name.type = 'text'; name.className = 'name'; name.value = t.id; name.spellcheck = false;
+    name.title = 'Token id (recorded in the audit log) — editable';
+    name.addEventListener('change', () => {
+      if (!renameToken(t, name.value)) name.value = t.id;
+      else renderAll();
+    });
+    row.appendChild(name);
+
+    const sec = document.createElement('span');
+    sec.className = 'secret';
+    const secText = document.createElement('span');
+    secText.textContent = 'secret: ••••••••';
+    secText.dataset.shown = '0';
+    const reveal = document.createElement('button');
+    reveal.type = 'button'; reveal.className = 'small'; reveal.textContent = 'reveal';
+    reveal.addEventListener('click', () => revealSecret(t, secText, reveal));
+    sec.appendChild(secText); sec.appendChild(reveal);
+    row.appendChild(sec);
+
+    const x = document.createElement('button');
+    x.type = 'button'; x.className = 'small'; x.textContent = '×';
+    x.title = 'Remove token (revokes all its access)';
+    x.addEventListener('click', () => removeToken(t.id));
+    row.appendChild(x);
+    cardEl.appendChild(row);
+
+    // Push rules (per-token branch rules), collapsed by default.
+    const det = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = t.push ? 'Push rules (customized)' : 'Push rules (defaults: main/master protected, no force-push)';
+    det.appendChild(summary);
+    const grid = document.createElement('div');
+    grid.className = 'push-grid';
+
+    const allowLabel = document.createElement('label');
+    allowLabel.textContent = 'allow globs (one per line; empty = all branches allowed)';
+    const allowArea = document.createElement('textarea');
+    allowArea.spellcheck = false;
+    allowArea.value = (t.push && t.push.allow || []).join('\n');
+    allowArea.addEventListener('change', () => { ensurePush(t).allow = splitLines(allowArea.value); syncPushSummary(); renderAll(); });
+    allowLabel.appendChild(allowArea);
+    grid.appendChild(allowLabel);
+
+    const denyDefaultLabel = document.createElement('label');
+    const denyDefault = document.createElement('input');
+    denyDefault.type = 'checkbox';
+    denyDefault.checked = !t.push || t.push.deny === null || t.push.deny === undefined;
+    denyDefault.addEventListener('change', () => {
+      const p = ensurePush(t);
+      p.deny = denyDefault.checked ? null : splitLines(denyArea.value);
+      denyArea.disabled = denyDefault.checked;
+      syncPushSummary(); renderAll();
+    });
+    denyDefaultLabel.appendChild(denyDefault);
+    denyDefaultLabel.appendChild(document.createTextNode(' protect the default branches (main, master)'));
+    grid.appendChild(denyDefaultLabel);
+
+    const denyLabel = document.createElement('label');
+    denyLabel.textContent = 'deny globs (one per line; used when the default protection is off)';
+    const denyArea = document.createElement('textarea');
+    denyArea.spellcheck = false;
+    denyArea.value = (t.push && Array.isArray(t.push.deny) ? t.push.deny : []).join('\n');
+    denyArea.disabled = denyDefault.checked;
+    denyArea.addEventListener('change', () => {
+      const p = ensurePush(t);
+      if (!denyDefault.checked) p.deny = splitLines(denyArea.value);
+      syncPushSummary(); renderAll();
+    });
+    denyLabel.appendChild(denyArea);
+    grid.appendChild(denyLabel);
+
+    const forceLabel = document.createElement('label');
+    const forceCb = document.createElement('input');
+    forceCb.type = 'checkbox';
+    forceCb.checked = !!(t.push && t.push.force_push);
+    forceCb.addEventListener('change', () => { ensurePush(t).force_push = forceCb.checked; syncPushSummary(); renderAll(); });
+    forceLabel.appendChild(forceCb);
+    forceLabel.appendChild(document.createTextNode(' allow force-push'));
+    grid.appendChild(forceLabel);
+
+    det.appendChild(grid);
+    cardEl.appendChild(det);
+
+    function ensurePush(tok) {
+      if (!tok.push) tok.push = { allow: [], deny: null, force_push: false };
+      return tok.push;
+    }
+    function syncPushSummary() {
+      const p = t.push;
+      const custom = p && ((p.allow || []).length > 0 || p.deny !== null || p.force_push);
+      summary.textContent = custom ? 'Push rules (customized)' : 'Push rules (defaults: main/master protected, no force-push)';
+    }
+
+    wrap.appendChild(cardEl);
+  }
+  if (state.tokens.length === 0) {
+    wrap.innerHTML = '<span class="empty">No tokens yet — add one below. New repos grant no access until you check some boxes in block 3.</span>';
+  }
+  body.appendChild(wrap);
+}
+
+function splitLines(s) {
+  return (s || '').split('\n').map(x => x.trim()).filter(x => x !== '');
+}
+
+/* ---------- block 3: repositories ---------- */
+function renderRepos() {
+  const body = $('repos-body');
+  body.innerHTML = '';
+  const bulkBar = $('bulk-bar');
+  $('repo-toolbar').hidden = true;
+  if (state.roots.length === 0) { bulkBar.hidden = true; return; }
+  if (state.repos.length === 0) {
+    bulkBar.hidden = true;
+    body.innerHTML = '<p class="empty">No repositories to configure yet.</p>';
+    updateSaveBar();
+    return;
+  }
+  if (state.tokens.length === 0) {
+    bulkBar.hidden = true;
+    body.innerHTML = '<p class="empty">Add a token in block 2 first — then assign its access per repo here.</p>';
+    updateSaveBar();
+    return;
+  }
+
+  bulkBar.hidden = false;
+  $('repo-toolbar').hidden = false;
+  const sel = $('bulk-token');
+  const prev = sel.value;
+  sel.innerHTML = '';
+  for (const t of state.tokens) {
+    const opt = document.createElement('option');
+    opt.value = t.id; opt.textContent = t.id;
+    sel.appendChild(opt);
+  }
+  if (prev && tokenById(prev)) sel.value = prev;
+
+  for (const repo of state.repos) {
+    const collapsed = state.collapsed.has(repo.id);
+    const row = document.createElement('div');
+    row.className = 'repo-row';
+
+    const head = document.createElement('div');
+    head.className = 'repo-head';
+    head.title = collapsed ? 'Click to expand' : 'Click to collapse';
+    const chev = document.createElement('span');
+    chev.className = 'chevron';
+    chev.textContent = collapsed ? '▸' : '▾';
+    head.appendChild(chev);
+    const idEl = document.createElement('span');
+    idEl.className = 'id';
+    idEl.textContent = repo.id;
+    head.appendChild(idEl);
+    if (repo.forge && repo.forge !== 'none') {
+      const badge = document.createElement('span');
+      badge.className = 'forge ' + repo.forge;
+      badge.textContent = repo.forge;
+      head.appendChild(badge);
+    }
+    const pathEl = document.createElement('span');
+    pathEl.className = 'path';
+    pathEl.textContent = repo.path;
+    head.appendChild(pathEl);
+    head.addEventListener('click', () => {
+      if (state.collapsed.has(repo.id)) state.collapsed.delete(repo.id);
+      else state.collapsed.add(repo.id);
+      renderAll();
+    });
+    row.appendChild(head);
+
+    const grantsWrap = document.createElement('div');
+    grantsWrap.className = 'token-grants';
+    // Active tokens (at least read) first, then alphabetical by token id.
+    const sorted = state.tokens.slice().sort((a, b) => {
+      const ta = grantsFor(repo.id)[a.id] || null;
+      const tb = grantsFor(repo.id)[b.id] || null;
+      const ra = ta ? 0 : 1, rb = tb ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
+    for (const t of sorted) {
+      const tier = grantsFor(repo.id)[t.id] || null;
+      const perms = permsOfTier(tier);
+      const group = document.createElement('span');
+      group.className = 'grant-group' + (tier ? '' : ' none');
+      const tname = document.createElement('span');
+      tname.className = 'tname';
+      tname.textContent = t.id;
+      group.appendChild(tname);
+      for (const perm of ['read', 'write', 'merge']) {
+        const label = document.createElement('label');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox'; cb.checked = perms[perm];
+        cb.title = t.id + ' · ' + repo.id + ' · ' + perm;
+        cb.addEventListener('change', () => {
+          const p = permsOfTier(grantsFor(repo.id)[t.id] || null);
+          setPerm(p, perm, cb.checked);
+          const newTier = tierOfPerms(p);
+          if (newTier) grantsFor(repo.id)[t.id] = newTier;
+          else delete grantsFor(repo.id)[t.id];
+          renderAll();
+        });
+        label.appendChild(cb);
+        label.appendChild(document.createTextNode(perm));
+        group.appendChild(label);
+      }
+      grantsWrap.appendChild(group);
+    }
+    grantsWrap.hidden = collapsed;
+    row.appendChild(grantsWrap);
+    body.appendChild(row);
+  }
+  updateSaveBar();
+}
+
+$('expand-all').addEventListener('click', () => { state.collapsed.clear(); renderAll(); });
+$('collapse-all').addEventListener('click', () => {
+  state.collapsed = new Set(state.repos.map(r => r.id));
+  renderAll();
+});
+
+$('bulk-apply').addEventListener('click', () => {
+  const tokenId = $('bulk-token').value;
+  const tier = $('bulk-tier').value;
+  if (!tokenId || !tokenById(tokenId)) return;
+  for (const repo of state.repos) {
+    if (tier) grantsFor(repo.id)[tokenId] = tier;
+    else delete grantsFor(repo.id)[tokenId];
+  }
+  renderAll();
+});
+
+/* ---------- advanced section ---------- */
+const ADV_IDS = {
+  listen: 'adv-listen', endpoint: 'adv-endpoint', allowed_origins: 'adv-origins',
+  public_url: 'adv-public-url', host_name: 'adv-host-name', host_email: 'adv-host-email',
+  audit_path: 'adv-audit-path', max_depth: 'adv-max-depth', exclude: 'adv-exclude',
+  git_binary: 'adv-git-binary', git_home_dir: 'adv-git-home',
+  git_timeout_seconds: 'adv-git-timeout', git_fetch_timeout_seconds: 'adv-git-fetch-timeout',
+  git_fetch_throttle_seconds: 'adv-git-throttle', gh_binary: 'adv-gh-binary',
+  glab_binary: 'adv-glab-binary', merge_method: 'adv-merge-method',
+  delete_branch: 'adv-delete-branch', forge_timeout_seconds: 'adv-forge-timeout',
+};
+
+function fillAdvanced() {
+  const a = STATE.advanced || {};
+  for (const [key, id] of Object.entries(ADV_IDS)) {
+    const el = $(id);
+    if (!el) continue;
+    const v = a[key];
+    if (el.type === 'checkbox') el.checked = !!v;
+    else if (key === 'allowed_origins' || key === 'exclude') el.value = (v || []).join('\n');
+    else el.value = v === undefined || v === null ? '' : v;
+  }
+}
+
+function readAdvanced() {
+  const num = id => { const n = parseInt($(id).value, 10); return isNaN(n) ? 0 : n; };
+  return {
+    listen: $('adv-listen').value.trim(),
+    endpoint: $('adv-endpoint').value.trim(),
+    allowed_origins: splitLines($('adv-origins').value),
+    public_url: $('adv-public-url').value.trim(),
+    host_name: $('adv-host-name').value.trim(),
+    host_email: $('adv-host-email').value.trim(),
+    audit_path: $('adv-audit-path').value.trim(),
+    max_depth: num('adv-max-depth'),
+    exclude: splitLines($('adv-exclude').value),
+    git_binary: $('adv-git-binary').value.trim(),
+    git_home_dir: $('adv-git-home').value.trim(),
+    git_timeout_seconds: num('adv-git-timeout'),
+    git_fetch_timeout_seconds: num('adv-git-fetch-timeout'),
+    git_fetch_throttle_seconds: num('adv-git-throttle'),
+    gh_binary: $('adv-gh-binary').value.trim(),
+    glab_binary: $('adv-glab-binary').value.trim(),
+    merge_method: $('adv-merge-method').value,
+    delete_branch: $('adv-delete-branch').checked,
+    forge_timeout_seconds: num('adv-forge-timeout'),
+  };
+}
+
+/* ---------- save ---------- */
+function allGrants() {
+  const out = [];
+  for (const r of state.repos) {
+    for (const t of state.tokens) {
+      const tier = (state.grants[r.id] || {})[t.id];
+      if (tier) out.push({ repoId: r.id, tokenId: t.id, tier });
+    }
+  }
+  return out;
+}
+
+function updateSaveBar() {
+  const grants = allGrants();
+  const btn = $('save-btn');
+  btn.disabled = state.saved || grants.length === 0;
+  const tokenCount = new Set(grants.map(g => g.tokenId)).size;
+  $('save-hint').textContent = state.saved
+    ? 'Saved — this editor exits now; restart the broker to apply.'
+    : grants.length === 0
+      ? 'Grant at least one permission to continue.'
+      : grants.length + (grants.length === 1 ? ' grant' : ' grants') + ' across ' + tokenCount +
+        (tokenCount === 1 ? ' token' : ' tokens') + ' · generates the token-centric broker.json.';
+}
+
+$('save-btn').addEventListener('click', async () => {
+  hideError();
+  const btn = $('save-btn');
+  btn.disabled = true;
+  try {
+    const req = {
+      roots: state.roots,
+      tokens: state.tokens.map(t => ({
+        id: t.id,
+        existing_id: t.existing_id || undefined,
+        secret: t.secret || undefined,
+        push: t.push || undefined,
+      })),
+      grants: state.grants,
+      advanced: readAdvanced(),
+    };
+    await api('api/save', req);
+    state.saved = true;
+    $('saved-banner').hidden = false;
+    updateSaveBar();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (e) {
+    showError('Save failed:\n' + e.message);
+    btn.disabled = false;
+    updateSaveBar();
+  }
+});
+
+/* ---------- render all ---------- */
+function renderAll() {
+  renderRoots();
+  renderTokens();
+  renderRepos();
+  updateSaveBar();
+}
+
+fillAdvanced();
+renderAll();
+if (state.roots.length > 0) {
+  renderScanStatus(state.repos.length + (state.repos.length === 1 ? ' repository' : ' repositories') + ' found (from the saved config).');
+}
+</script>
+</body>
+</html>

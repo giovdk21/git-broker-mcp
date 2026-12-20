@@ -6,6 +6,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/giovdk21/git-broker-mcp/internal/acl"
+	"github.com/giovdk21/git-broker-mcp/internal/forge"
 )
 
 // ListReposInput takes no arguments.
@@ -16,6 +17,14 @@ type RepoInfo struct {
 	ID    string `json:"id" jsonschema:"Repository identity, e.g. org/app"`
 	Forge string `json:"forge" jsonschema:"Forge routing: github, gitlab, or none (git-only)"`
 	Tier  string `json:"tier" jsonschema:"Access tier granted to this token: read, read+write, or read+write+merge"`
+	// ForgeCLI is the host CLI serving this repo's forge tools, auto-
+	// discovered on the host PATH (or set via forge.gh_binary /
+	// forge.glab_binary). Omitted for git-only repos.
+	ForgeCLI string `json:"forge_cli,omitempty" jsonschema:"Host CLI for this repo's forge tools (gh or glab); omitted for git-only repos"`
+	// ForgeCLIAvailable is true when that CLI binary is discovered on the
+	// host. Merge-tier tools (create_pr, merge_pr, …) need it; credential
+	// auth is verified separately at call time.
+	ForgeCLIAvailable bool `json:"forge_cli_available" jsonschema:"True when the forge CLI binary is discovered on the host; merge-tier tools need it"`
 }
 
 // ListReposOutput is the result of list_repos.
@@ -23,7 +32,8 @@ type ListReposOutput struct {
 	Repos []RepoInfo `json:"repos" jsonschema:"Repositories visible to this token"`
 }
 
-// listRepos returns the repos the token can read, filtered by its ACL.
+// listRepos returns the repos the token can read, filtered by its ACL, and
+// advertises per-repo forge CLI availability (auto-discovered on the host).
 func listRepos(d *Deps, tokenID string) mcp.ToolHandlerFor[ListReposInput, ListReposOutput] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in ListReposInput) (*mcp.CallToolResult, ListReposOutput, error) {
 		var out ListReposOutput
@@ -32,11 +42,18 @@ func listRepos(d *Deps, tokenID string) mcp.ToolHandlerFor[ListReposInput, ListR
 			if !tier.Allows(acl.TierRead) {
 				continue
 			}
-			out.Repos = append(out.Repos, RepoInfo{
+			info := RepoInfo{
 				ID:    r.ID,
 				Forge: string(r.Forge),
 				Tier:  tier.String(),
-			})
+			}
+			if cli, ok := forge.CLIFor(r.Forge); ok {
+				info.ForgeCLI = string(cli)
+				if d.Forge != nil {
+					info.ForgeCLIAvailable = d.Forge.Available(cli)
+				}
+			}
+			out.Repos = append(out.Repos, info)
 		}
 		return nil, out, nil
 	}

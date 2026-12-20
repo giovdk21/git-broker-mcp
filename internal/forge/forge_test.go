@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -356,5 +357,55 @@ func TestRunAPIArgv(t *testing.T) {
 	want = "api -X POST projects/group%2Fsub%2Frepo/merge_requests/5/notes -f body=hi"
 	if got := strings.Join(calls[1].Argv, " "); got != want {
 		t.Errorf("glab api argv = %q, want %q", got, want)
+	}
+}
+
+// TestAvailable checks forge CLI auto-discovery: a configured existing
+// binary is available, a configured missing one is not, and PATH lookup
+// discovers binaries placed on PATH (the default when no override is set).
+func TestAvailable(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	gx, err := gitx.New(gitx.Options{HomeDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("gitx.New: %v", err)
+	}
+	bin := testBinary(t)
+
+	// Configured override pointing at an existing file.
+	e, err := New(Options{Gitx: gx, GHPath: bin, GLABPath: filepath.Join(t.TempDir(), "no-such-glab")})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if !e.Available(CLIGH) {
+		t.Error("gh with existing configured binary: want available")
+	}
+	if p, err := e.Binary(CLIGH); err != nil || p != bin {
+		t.Errorf("Binary(gh) = %q, %v; want %q, nil", p, err, bin)
+	}
+	if e.Available(CLIGLab) {
+		t.Error("glab with missing configured binary: want unavailable")
+	}
+
+	// PATH lookup (no override): a fake gh on PATH is discovered.
+	dir := t.TempDir()
+	fake := filepath.Join(dir, "gh")
+	if runtime.GOOS == "windows" {
+		fake += ".exe"
+	}
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	e2, err := New(Options{Gitx: gx})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if !e2.Available(CLIGH) {
+		t.Error("gh on PATH: want available")
+	}
+	if e2.Available(CLIGLab) {
+		t.Error("glab not on PATH: want unavailable")
 	}
 }

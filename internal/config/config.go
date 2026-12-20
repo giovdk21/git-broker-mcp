@@ -29,9 +29,9 @@ import (
 const MinSecretLength = 16
 
 // DefaultPath returns the platform-native default config file location:
-//   - Windows: %APPDATA%\git-broker-mcp\broker.json
-//   - macOS:   ~/Library/Application Support/git-broker-mcp/broker.json
-//   - Linux:   ~/.config/git-broker-mcp/broker.json
+//   - Windows: %APPDATA%\git-broker-mcp\config.json
+//   - macOS:   ~/Library/Application Support/git-broker-mcp/config.json
+//   - Linux:   ~/.config/git-broker-mcp/config.json
 //
 // Both `serve` and the `config` editor default to this path so the
 // operator never has to pass --config-file; the flag remains as an override.
@@ -42,7 +42,7 @@ func DefaultPath() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("default config path: %w", err)
 	}
-	return filepath.Join(dir, "git-broker-mcp", "broker.json"), nil
+	return filepath.Join(dir, "git-broker-mcp", "config.json"), nil
 }
 
 // Config is the root of the broker configuration file.
@@ -102,6 +102,21 @@ type PushRules struct {
 	Allow     []string `json:"allow,omitempty"`
 	Deny      []string `json:"deny,omitempty"`
 	ForcePush bool     `json:"force_push"`
+}
+
+// MarshalJSON preserves the semantic difference between an absent deny list
+// (nil → the main/master default applies) and an explicitly empty one
+// (non-nil → protects nothing). A plain `omitempty` tag would drop the
+// explicit empty list on save and silently re-enable the default.
+func (p PushRules) MarshalJSON() ([]byte, error) {
+	type alias PushRules
+	if p.Deny != nil && len(p.Deny) == 0 {
+		return json.Marshal(struct {
+			alias
+			Deny []string `json:"deny"`
+		}{alias(p), p.Deny})
+	}
+	return json.Marshal(alias(p))
 }
 
 // AuditConfig configures the append-only JSONL audit log.

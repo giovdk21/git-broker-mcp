@@ -152,6 +152,11 @@ func TestListReposEndToEnd(t *testing.T) {
 	if r := out.Repos[0]; r.ID != "org/app" || r.Forge != "github" || r.Tier != "read" {
 		t.Errorf("reader: unexpected repo entry: %+v", r)
 	}
+	// The fixture wires no forge executor: the CLI is still named from the
+	// repo's forge classification, but availability is false.
+	if r := out.Repos[0]; r.ForgeCLI != "gh" || r.ForgeCLIAvailable {
+		t.Errorf("reader: forge CLI advertisement = %+v, want gh named, unavailable (no executor)", r)
+	}
 
 	// Writer sees both repos with their tiers.
 	out = callListRepos(t, f.connect(t, writerSecret))

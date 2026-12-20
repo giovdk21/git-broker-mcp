@@ -43,13 +43,23 @@ func TestUnknownSubcommand(t *testing.T) {
 	}
 }
 
-func TestConfigStubPointsAtDefaultPath(t *testing.T) {
-	code, out := captureStderr(t, func() int { return run([]string{"config"}) })
-	if code != 1 {
-		t.Errorf("exit code = %d, want 1 (stub)", code)
+// TestConfigRefusesCorruptConfig checks the config subcommand fails fast on
+// an unparseable existing config, before any server starts (the happy path
+// — editor serves, saves, exits — is covered in internal/configui).
+func TestConfigRefusesCorruptConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte("{ not json"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out, "broker.json") || !strings.Contains(out, "git-broker-mcp") {
-		t.Errorf("stub should name the default config path, got: %q", out)
+	code, out := captureStderr(t, func() int {
+		return run([]string{"config", "--config-file", path, "--no-browser"})
+	})
+	if code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+	if !strings.Contains(out, "unusable") {
+		t.Errorf("stderr should refuse the corrupt config, got: %q", out)
 	}
 }
 
@@ -72,7 +82,7 @@ func TestServeMissingConfig(t *testing.T) {
 func TestServeBadConfig(t *testing.T) {
 	// A malformed config must fail with the parse error, not the not-found hint.
 	dir := t.TempDir()
-	path := filepath.Join(dir, "broker.json")
+	path := filepath.Join(dir, "config.json")
 	if err := os.WriteFile(path, []byte("{ not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
