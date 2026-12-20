@@ -344,14 +344,14 @@ type advancedState struct {
 
 // pageState is embedded in the initial page render.
 type pageState struct {
-	ConfigExisted bool                       `json:"config_existed"`
-	ConfigPath    string                     `json:"config_path"`
-	Roots         []string                   `json:"roots"`
-	Repos         []repoState                `json:"repos"`
-	Tokens        []tokenState               `json:"tokens"`
+	ConfigExisted bool                         `json:"config_existed"`
+	ConfigPath    string                       `json:"config_path"`
+	Roots         []string                     `json:"roots"`
+	Repos         []repoState                  `json:"repos"`
+	Tokens        []tokenState                 `json:"tokens"`
 	Grants        map[string]map[string]string `json:"grants"` // repo ID → token ID → tier
-	Advanced      advancedState              `json:"advanced"`
-	ScanError     string                     `json:"scan_error,omitempty"`
+	Advanced      advancedState                `json:"advanced"`
+	ScanError     string                       `json:"scan_error,omitempty"`
 }
 
 // saveRequest is the full editor state POSTed on save.
@@ -655,12 +655,12 @@ func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {
 		Tool:   "config_save",
 		Status: "ok",
 		Params: map[string]any{
-			"path":          s.opts.ConfigPath,
-			"tokens_added":  added,
+			"path":           s.opts.ConfigPath,
+			"tokens_added":   added,
 			"tokens_removed": removed,
-			"grants_before": grantCount(base),
-			"grants_after":  grantCount(&cfg),
-			"roots":         cfg.Scan.Roots,
+			"grants_before":  grantCount(base),
+			"grants_after":   grantCount(&cfg),
+			"roots":          cfg.Scan.Roots,
 		},
 	})
 

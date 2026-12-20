@@ -73,9 +73,9 @@ func TestParsePatchSha256IndexLines(t *testing.T) {
 		newSHA = "5ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45"
 	)
 	for name, indexLine := range map[string]string{
-		"full":       "index " + oldSHA + ".." + newSHA + " 100644",
+		"full":        "index " + oldSHA + ".." + newSHA + " 100644",
 		"abbreviated": "index 3b18e51d..5ea2ed45 100644",
-		"no mode":    "index " + oldSHA + ".." + newSHA,
+		"no mode":     "index " + oldSHA + ".." + newSHA,
 	} {
 		t.Run(name, func(t *testing.T) {
 			patch := "diff --git a/file.txt b/file.txt\n" + indexLine + "\n" +
