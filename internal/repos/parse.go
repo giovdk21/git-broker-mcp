@@ -1,0 +1,110 @@
+package repos
+
+import (
+	"net/url"
+	"regexp"
+	"strings"
+)
+
+// scpLike matches scp-like SSH syntax: [user@]host:path (no scheme, no
+// leading slash). Local paths are filtered out before this is consulted.
+var scpLike = regexp.MustCompile(`^(?:([^@/]+)@)?([^:/]+):(.+)$`)
+
+// ParseOrigin derives the repo ID and forge from an origin URL.
+//
+// Handled forms: git@github.com:org/app.git, ssh://git@host/org/app.git,
+// https://host/org/app.git (also http, git schemes). Local paths (absolute,
+// relative, Windows drive/UNC, file://) and unparseable URLs return ok=false;
+// the caller then falls back to a path-derived ID with forge none.
+//
+// The repo ID is the full URL path minus leading/trailing slashes and a
+// trailing ".git" (so GitLab subgroups survive: group/sub/repo). Forge
+// classification: explicit overrides win, then host heuristics (github.com or
+// any host containing "github" -> github; same for gitlab), else none.
+func ParseOrigin(raw string, overrides map[string]Forge) (id string, forge Forge, ok bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ForgeNone, false
+	}
+	var host, path string
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			return "", ForgeNone, false
+		}
+		switch u.Scheme {
+		case "http", "https", "ssh", "git":
+			host = u.Hostname()
+			path = u.Path
+		default: // includes file://
+			return "", ForgeNone, false
+		}
+	} else if isLocalPath(raw) {
+		return "", ForgeNone, false
+	} else if m := scpLike.FindStringSubmatch(raw); m != nil {
+		host = m[2]
+		path = m[3]
+	} else {
+		return "", ForgeNone, false
+	}
+
+	id = cleanRepoPath(path)
+	if id == "" || host == "" {
+		return "", ForgeNone, false
+	}
+	return id, classifyForge(host, overrides), true
+}
+
+// isLocalPath reports whether raw is a filesystem path rather than a remote
+// URL: absolute POSIX, ./-relative, ~-relative, Windows drive, or UNC.
+func isLocalPath(raw string) bool {
+	if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "./") ||
+		strings.HasPrefix(raw, "../") || strings.HasPrefix(raw, "~") ||
+		strings.HasPrefix(raw, `\\`) {
+		return true
+	}
+	// Windows drive: D:\code or D:/code
+	if len(raw) >= 3 && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/') && isLetter(raw[0]) {
+		return true
+	}
+	return false
+}
+
+func isLetter(b byte) bool {
+	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
+// cleanRepoPath normalizes a URL path to a repo ID: strips one leading and
+// any trailing slashes plus a trailing ".git", and rejects empty, dot, or
+// traversal segments (so "//app" or "/../app" are refused, not collapsed).
+func cleanRepoPath(p string) string {
+	p = strings.TrimSuffix(p, "/")
+	p = strings.TrimPrefix(p, "/")
+	p = strings.TrimSuffix(p, ".git")
+	if p == "" {
+		return ""
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return ""
+		}
+	}
+	return p
+}
+
+// classifyForge maps a hostname to a forge. Explicit overrides win over the
+// built-in heuristics.
+func classifyForge(host string, overrides map[string]Forge) Forge {
+	host = strings.ToLower(host)
+	if f, ok := overrides[host]; ok {
+		return f
+	}
+	switch {
+	case host == "github.com" || strings.Contains(host, "github"):
+		return ForgeGitHub
+	case host == "gitlab.com" || strings.Contains(host, "gitlab"):
+		return ForgeGitLab
+	default:
+		return ForgeNone
+	}
+}

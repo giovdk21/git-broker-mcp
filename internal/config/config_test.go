@@ -1,0 +1,251 @@
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// validConfig returns a config that passes Validate, rooted at a real temp
+// directory.
+func validConfig(t *testing.T) *Config {
+	t.Helper()
+	root := t.TempDir()
+	return &Config{
+		Server: ServerConfig{
+			Listen:         "127.0.0.1:8765",
+			Endpoint:       "/mcp",
+			AllowedOrigins: []string{"https://app.example.com"},
+		},
+		Scan: ScanConfig{
+			Roots:    []string{root},
+			MaxDepth: 3,
+			Exclude:  []string{"**/node_modules/**"},
+		},
+		ForgeOverrides: map[string]string{"git.example.com": "gitlab"},
+		HostIdentity:   HostIdentity{Name: "Host Broker", Email: "broker@host.local"},
+		Tokens: map[string]Token{
+			"agent-readonly": {
+				Secret: "readonly-secret-0001",
+				Repos:  map[string]string{"org/app": "read"},
+			},
+			"agent-ci": {
+				Secret: "ci-secret-000000002",
+				Repos:  map[string]string{"org/app": "read+write+merge"},
+				Push: &PushRules{
+					Allow:     []string{"feature/*", "agent/**"},
+					Deny:      []string{"main", "master"},
+					ForcePush: false,
+				},
+			},
+		},
+		Audit: AuditConfig{Path: filepath.Join(root, "audit.jsonl")},
+	}
+}
+
+func writeConfigFile(t *testing.T, cfg *Config) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "broker.json")
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(path, 0o600); err != nil {
+			t.Fatalf("chmod: %v", err)
+		}
+	}
+	return path
+}
+
+func TestDefaultPath(t *testing.T) {
+	p, err := DefaultPath()
+	if err != nil {
+		t.Skipf("no user config dir on this system: %v", err)
+	}
+	if !filepath.IsAbs(p) {
+		t.Errorf("DefaultPath() = %q, want absolute", p)
+	}
+	if filepath.Base(p) != "broker.json" {
+		t.Errorf("DefaultPath() = %q, want base name broker.json", p)
+	}
+	if dir := filepath.Base(filepath.Dir(p)); dir != "git-broker-mcp" {
+		t.Errorf("DefaultPath() = %q, want parent dir git-broker-mcp", p)
+	}
+	t.Logf("default config path on this system: %s", p)
+}
+
+func TestLoadValid(t *testing.T) {
+	cfg := validConfig(t)
+	path := writeConfigFile(t, cfg)
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got.Server.Listen != "127.0.0.1:8765" || got.Server.Endpoint != "/mcp" {
+		t.Errorf("server config not round-tripped: %+v", got.Server)
+	}
+	if len(got.Tokens) != 2 {
+		t.Errorf("expected 2 tokens, got %d", len(got.Tokens))
+	}
+	if got.Tokens["agent-ci"].Push == nil {
+		t.Error("push rules missing after load")
+	}
+	if got.HostIdentity.String() != "Host Broker <broker@host.local>" {
+		t.Errorf("host identity: %q", got.HostIdentity.String())
+	}
+}
+
+func TestLoadRejectsUnknownFields(t *testing.T) {
+	cfg := validConfig(t)
+	path := writeConfigFile(t, cfg)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	raw["typo_field"] = true
+	out, _ := json.Marshal(raw)
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(path, 0o600)
+	}
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Errorf("expected unknown field error, got %v", err)
+	}
+}
+
+func TestValidateFailures(t *testing.T) {
+	tests := []struct {
+		name    string
+		mutate  func(*Config)
+		wantErr string
+	}{
+		{"missing listen", func(c *Config) { c.Server.Listen = "" }, "server.listen is required"},
+		{"bad listen", func(c *Config) { c.Server.Listen = "no-port" }, "server.listen"},
+		{"bad port", func(c *Config) { c.Server.Listen = "127.0.0.1:99999" }, "port must be 1-65535"},
+		{"missing endpoint", func(c *Config) { c.Server.Endpoint = "" }, "server.endpoint is required"},
+		{"relative endpoint", func(c *Config) { c.Server.Endpoint = "mcp" }, "server.endpoint"},
+		{"traversal endpoint", func(c *Config) { c.Server.Endpoint = "/../mcp" }, "server.endpoint"},
+		{"bad origin", func(c *Config) { c.Server.AllowedOrigins = []string{"nope"} }, "allowed_origins"},
+		{"no roots", func(c *Config) { c.Scan.Roots = nil }, "scan.roots"},
+		{"missing root", func(c *Config) { c.Scan.Roots = []string{filepath.Join(c.Scan.Roots[0], "does-not-exist")} }, "scan root"},
+		{"negative depth", func(c *Config) { c.Scan.MaxDepth = -1 }, "max_depth"},
+		{"bad exclude glob", func(c *Config) { c.Scan.Exclude = []string{"a/[bc"} }, "scan.exclude"},
+		{"bad forge override", func(c *Config) { c.ForgeOverrides = map[string]string{"h": "bitbucket"} }, "forge_overrides"},
+		{"missing name", func(c *Config) { c.HostIdentity.Name = "" }, "host_identity.name"},
+		{"bad email", func(c *Config) { c.HostIdentity.Email = "not-an-email" }, "host_identity.email"},
+		{"no tokens", func(c *Config) { c.Tokens = nil }, "tokens must define"},
+		{"short secret", func(c *Config) {
+			tok := c.Tokens["agent-ci"]
+			tok.Secret = "short"
+			c.Tokens["agent-ci"] = tok
+		}, "at least 16 characters"},
+		{"no repos", func(c *Config) {
+			tok := c.Tokens["agent-ci"]
+			tok.Repos = nil
+			c.Tokens["agent-ci"] = tok
+		}, "repos must grant"},
+		{"bad tier", func(c *Config) {
+			tok := c.Tokens["agent-ci"]
+			tok.Repos = map[string]string{"org/app": "admin"}
+			c.Tokens["agent-ci"] = tok
+		}, "invalid tier"},
+		{"bad push glob", func(c *Config) {
+			tok := c.Tokens["agent-ci"]
+			tok.Push = &PushRules{Allow: []string{"x/[bd"}}
+			c.Tokens["agent-ci"] = tok
+		}, "push.allow"},
+		{"missing audit path", func(c *Config) { c.Audit.Path = "" }, "audit.path"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfig(t)
+			tt.mutate(cfg)
+			err := Validate(cfg)
+			if err == nil {
+				t.Fatalf("expected validation error containing %q, got nil", tt.wantErr)
+			}
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("error %q does not contain %q", err.Error(), tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestLoadRefusesWorldReadable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode-bit check is POSIX-only")
+	}
+	cfg := validConfig(t)
+	path := writeConfigFile(t, cfg)
+	if err := os.Chmod(path, 0o644); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("expected refusal for world-readable config")
+	}
+	if !strings.Contains(err.Error(), "chmod 600") {
+		t.Errorf("error should tell the operator how to fix it, got: %v", err)
+	}
+}
+
+func TestSaveRoundTrip(t *testing.T) {
+	cfg := validConfig(t)
+	dir := t.TempDir()
+	path := filepath.Join(dir, "broker.json")
+
+	// Save twice: the second save must atomically replace the first
+	// (exercises rename-over-existing on all platforms).
+	for i := 0; i < 2; i++ {
+		if err := Save(path, cfg); err != nil {
+			t.Fatalf("Save #%d: %v", i+1, err)
+		}
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load after Save: %v", err)
+	}
+	if len(got.Tokens) != len(cfg.Tokens) {
+		t.Errorf("tokens not round-tripped")
+	}
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("saved config mode = %04o, want 0600", fi.Mode().Perm())
+		}
+	}
+	// No temp files left behind.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("readdir: %v", err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".config-") {
+			t.Errorf("leftover temp file: %s", e.Name())
+		}
+	}
+}
+
+func TestSaveRejectsInvalid(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Server.Listen = ""
+	if err := Save(filepath.Join(t.TempDir(), "broker.json"), cfg); err == nil {
+		t.Error("expected validation error from Save")
+	}
+}

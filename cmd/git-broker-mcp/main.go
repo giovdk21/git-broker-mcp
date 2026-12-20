@@ -1,0 +1,187 @@
+// Command git-broker-mcp runs the git broker: an MCP server that exposes
+// operator-placed clones on a hardened host to agent clients, with per-token
+// ACLs, host-side forge routing, and an audit log.
+//
+// Subcommands:
+//
+//	git-broker-mcp serve  --config broker.json   (default; long-running server)
+//	git-broker-mcp config                        (one-shot config UI, phase 5)
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/giovdk21/git-broker-mcp/internal/acl"
+	"github.com/giovdk21/git-broker-mcp/internal/audit"
+	"github.com/giovdk21/git-broker-mcp/internal/auth"
+	"github.com/giovdk21/git-broker-mcp/internal/config"
+	"github.com/giovdk21/git-broker-mcp/internal/repos"
+	"github.com/giovdk21/git-broker-mcp/internal/tools"
+)
+
+// Version is set at build time via -ldflags "-X main.Version=...".
+var Version = "dev"
+
+func main() {
+	os.Exit(run(os.Args[1:]))
+}
+
+func run(args []string) int {
+	cmd := "serve"
+	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
+		cmd = args[0]
+		args = args[1:]
+	}
+	switch cmd {
+	case "serve":
+		return runServe(args)
+	case "config":
+		defaultPath, err := config.DefaultPath()
+		if err != nil {
+			defaultPath = "broker.json"
+		}
+		fmt.Fprintf(os.Stderr, "git-broker-mcp config: the one-shot config UI lands in phase 5; it will edit %s by default\n", defaultPath)
+		fmt.Fprintln(os.Stderr, "for now, create or edit the JSON file directly (see README)")
+		return 1
+	default:
+		fmt.Fprintf(os.Stderr, "unknown subcommand %q (want: serve, config)\n", cmd)
+		return 2
+	}
+}
+
+func runServe(args []string) int {
+	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
+	defaultPath, err := config.DefaultPath()
+	if err != nil {
+		defaultPath = "broker.json"
+	}
+	configPath := flags.String("config", defaultPath, "path to the JSON config file")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
+
+	cfg, err := config.Load(*configPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			fmt.Fprintf(os.Stderr, "git-broker-mcp: config file not found: %s\n", *configPath)
+			fmt.Fprintln(os.Stderr, "create it there, pass --config <path>, or run `git-broker-mcp config` (one-shot editor, landing in phase 5)")
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
+		return 1
+	}
+
+	author := cfg.HostIdentity.String()
+	auditLog, err := audit.Open(cfg.Audit.Path, author)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
+		return 1
+	}
+	defer auditLog.Close()
+
+	scanner, err := repos.NewScanner(cfg.Scan.Roots, cfg.Scan.MaxDepth, cfg.Scan.Exclude, cfg.ForgeOverrides)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
+		return 1
+	}
+	if err := scanner.Rescan(); err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: repo discovery: %v\n", err)
+		return 1
+	}
+	slog.Info("repo discovery complete", "repos", len(scanner.Repos()))
+	for _, r := range scanner.Repos() {
+		slog.Info("discovered repo", "id", r.ID, "forge", r.Forge, "path", r.Path)
+	}
+
+	var tokenConfigs []acl.TokenConfig
+	secrets := map[string]string{}
+	for id, tok := range cfg.Tokens {
+		secrets[id] = tok.Secret
+		tc := acl.TokenConfig{ID: id, Repos: tok.Repos}
+		if tok.Push != nil {
+			tc.Push = &acl.PushConfig{
+				Allow:     tok.Push.Allow,
+				Deny:      tok.Push.Deny,
+				ForcePush: tok.Push.ForcePush,
+			}
+		}
+		tokenConfigs = append(tokenConfigs, tc)
+	}
+	aclDB, err := acl.New(tokenConfigs)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
+		return 1
+	}
+
+	authenticator, err := auth.New(secrets, cfg.Server.AllowedOrigins)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
+		return 1
+	}
+
+	handler := tools.NewHandler(&tools.Deps{
+		ACL:     aclDB,
+		Scanner: scanner,
+		Audit:   auditLog,
+		Auth:    authenticator,
+		Author:  author,
+		Version: Version,
+	})
+
+	mux := http.NewServeMux()
+	mux.Handle(cfg.Server.Endpoint, handler)
+
+	// ReadHeaderTimeout and IdleTimeout guard against slow clients holding
+	// connections open. Read/WriteTimeout are deliberately unset: Streamable
+	// HTTP keeps responses (and SSE streams) open for the duration of long
+	// tool calls, so a write deadline would kill legitimate work.
+	srv := &http.Server{
+		Addr:              cfg.Server.Listen,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+	}
+
+	auditLog.Log(audit.Event{
+		Tool:   "serve",
+		Status: "ok",
+		Params: map[string]any{"listen": cfg.Server.Listen, "endpoint": cfg.Server.Endpoint, "version": Version},
+	})
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("serving MCP", "listen", cfg.Server.Listen, "endpoint", cfg.Server.Endpoint)
+		errCh <- srv.ListenAndServe()
+	}()
+
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			slog.Error("graceful shutdown failed", "error", err)
+			return 1
+		}
+		slog.Info("shut down")
+		return 0
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "git-broker-mcp: serve: %v\n", err)
+			return 1
+		}
+		return 0
+	}
+}

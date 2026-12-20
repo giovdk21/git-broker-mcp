@@ -1,0 +1,284 @@
+// Package config loads, validates, and saves the git-broker-mcp configuration.
+//
+// The config file is JSON (stdlib only). On POSIX systems it must not be
+// readable by group/other (mode 0600); Load refuses world-readable files.
+// On Windows the mode-bit check is skipped (Windows ACLs don't map to mode
+// bits) — keep the file inside the user profile. Save writes atomically
+// (temp file + chmod 0600 + rename) and is used by the phase 5 config UI.
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+
+	"github.com/giovdk21/git-broker-mcp/internal/acl"
+	"github.com/giovdk21/git-broker-mcp/internal/auth"
+	"github.com/giovdk21/git-broker-mcp/internal/glob"
+)
+
+// MinSecretLength is the minimum accepted length for a token secret.
+const MinSecretLength = 16
+
+// DefaultPath returns the platform-native default config file location:
+//   - Windows: %APPDATA%\git-broker-mcp\broker.json
+//   - macOS:   ~/Library/Application Support/git-broker-mcp/broker.json
+//   - Linux:   ~/.config/git-broker-mcp/broker.json
+//
+// Both `serve` and the phase 5 `config` editor default to this path so the
+// operator never has to pass --config; the flag remains as an override.
+// A user-profile location also keeps the file out of reach of other users,
+// which matters because the 0600 mode-bit check is skipped on Windows.
+func DefaultPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("default config path: %w", err)
+	}
+	return filepath.Join(dir, "git-broker-mcp", "broker.json"), nil
+}
+
+// Config is the root of the broker configuration file.
+type Config struct {
+	Server         ServerConfig      `json:"server"`
+	Scan           ScanConfig        `json:"scan"`
+	ForgeOverrides map[string]string `json:"forge_overrides,omitempty"`
+	HostIdentity   HostIdentity      `json:"host_identity"`
+	Tokens         map[string]Token  `json:"tokens"`
+	Audit          AuditConfig       `json:"audit"`
+}
+
+// ServerConfig configures the MCP HTTP listener.
+type ServerConfig struct {
+	Listen         string   `json:"listen"`
+	Endpoint       string   `json:"endpoint"`
+	AllowedOrigins []string `json:"allowed_origins,omitempty"`
+}
+
+// ScanConfig configures repository discovery.
+type ScanConfig struct {
+	Roots    []string `json:"roots"`
+	MaxDepth int      `json:"max_depth"`
+	Exclude  []string `json:"exclude,omitempty"`
+}
+
+// HostIdentity is the git author identity used for host-side commits.
+type HostIdentity struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+func (h HostIdentity) String() string { return h.Name + " <" + h.Email + ">" }
+
+// Token is one bearer credential and its grants. The map key in Config.Tokens
+// is the token ID recorded in the audit log; the secret is the bearer
+// credential presented by clients.
+type Token struct {
+	Secret string            `json:"secret"`
+	Repos  map[string]string `json:"repos"`
+	Push   *PushRules        `json:"push,omitempty"`
+}
+
+// PushRules configures per-token branch push rules (enforced in phase 3).
+// Glob semantics: see internal/glob. Defaults apply per field: an omitted
+// deny list falls back to protecting main and master (an explicit "deny": []
+// protects nothing), an omitted allow list allows every branch, and
+// force_push defaults to false.
+type PushRules struct {
+	Allow     []string `json:"allow,omitempty"`
+	Deny      []string `json:"deny,omitempty"`
+	ForcePush bool     `json:"force_push"`
+}
+
+// AuditConfig configures the append-only JSONL audit log.
+type AuditConfig struct {
+	Path string `json:"path"`
+}
+
+// Load reads, permission-checks, parses, and validates the config at path.
+func Load(path string) (*Config, error) {
+	if err := checkPerms(path); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config: %w", err)
+	}
+	var cfg Config
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if err := Validate(&cfg); err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	return &cfg, nil
+}
+
+// checkPerms refuses world-readable config files on POSIX.
+func checkPerms(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil // Windows ACLs don't map to mode bits; keep the file in the user profile.
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat config: %w", err)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("config file %s has mode %04o: group/other permissions must be zero; run `chmod 600 %s`",
+			path, fi.Mode().Perm(), path)
+	}
+	return nil
+}
+
+// Validate checks the config and returns all problems found at once.
+func Validate(cfg *Config) error {
+	var errs []string
+	add := func(format string, args ...any) { errs = append(errs, fmt.Sprintf(format, args...)) }
+
+	// server
+	if cfg.Server.Listen == "" {
+		add("server.listen is required")
+	} else if host, port, err := net.SplitHostPort(cfg.Server.Listen); err != nil {
+		add("server.listen %q: %v (want host:port)", cfg.Server.Listen, err)
+	} else {
+		_ = host
+		if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 {
+			add("server.listen %q: port must be 1-65535", cfg.Server.Listen)
+		}
+	}
+	if cfg.Server.Endpoint == "" {
+		add("server.endpoint is required")
+	} else if !strings.HasPrefix(cfg.Server.Endpoint, "/") || strings.Contains(cfg.Server.Endpoint, "..") {
+		add("server.endpoint %q must be an absolute path starting with /", cfg.Server.Endpoint)
+	}
+	for _, o := range cfg.Server.AllowedOrigins {
+		if _, err := auth.NormalizeOrigin(o); err != nil {
+			add("server.allowed_origins: %v", err)
+		}
+	}
+
+	// scan
+	if len(cfg.Scan.Roots) == 0 {
+		add("scan.roots must list at least one directory")
+	}
+	for _, root := range cfg.Scan.Roots {
+		fi, err := os.Stat(root)
+		if err != nil {
+			add("scan root %q: %v", root, err)
+		} else if !fi.IsDir() {
+			add("scan root %q is not a directory", root)
+		}
+	}
+	if cfg.Scan.MaxDepth < 0 {
+		add("scan.max_depth must be >= 0")
+	}
+	for _, pat := range cfg.Scan.Exclude {
+		if _, err := glob.Compile(pat); err != nil {
+			add("scan.exclude: %v", err)
+		}
+	}
+
+	// forge overrides
+	for host, forge := range cfg.ForgeOverrides {
+		switch forge {
+		case "github", "gitlab", "none":
+		default:
+			add("forge_overrides[%q] = %q: must be github, gitlab, or none", host, forge)
+		}
+	}
+
+	// host identity
+	if cfg.HostIdentity.Name == "" {
+		add("host_identity.name is required")
+	}
+	if !strings.Contains(cfg.HostIdentity.Email, "@") {
+		add("host_identity.email %q is invalid", cfg.HostIdentity.Email)
+	}
+
+	// tokens
+	if len(cfg.Tokens) == 0 {
+		add("tokens must define at least one token")
+	}
+	for id, tok := range cfg.Tokens {
+		if id == "" {
+			add("token with empty ID")
+			continue
+		}
+		if len(tok.Secret) < MinSecretLength {
+			add("token %q: secret must be at least %d characters", id, MinSecretLength)
+		}
+		if len(tok.Repos) == 0 {
+			add("token %q: repos must grant at least one repo", id)
+		}
+		for repo, tier := range tok.Repos {
+			if _, err := acl.ParseTier(tier); err != nil {
+				add("token %q repo %q: %v", id, repo, err)
+			}
+		}
+		if tok.Push != nil {
+			for _, pat := range tok.Push.Allow {
+				if _, err := glob.Compile(pat); err != nil {
+					add("token %q push.allow: %v", id, err)
+				}
+			}
+			for _, pat := range tok.Push.Deny {
+				if _, err := glob.Compile(pat); err != nil {
+					add("token %q push.deny: %v", id, err)
+				}
+			}
+		}
+	}
+
+	// audit
+	if cfg.Audit.Path == "" {
+		add("audit.path is required")
+	}
+
+	if len(errs) > 0 {
+		return fmt.Errorf("invalid config:\n  - %s", strings.Join(errs, "\n  - "))
+	}
+	return nil
+}
+
+// Save validates cfg and writes it to path atomically: temp file in the same
+// directory, chmod 0600, then rename over the target.
+func Save(path string, cfg *Config) error {
+	if err := Validate(cfg); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal config: %w", err)
+	}
+	data = append(data, '\n')
+
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp config: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return fmt.Errorf("write temp config: %w", err)
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return fmt.Errorf("chmod temp config: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close temp config: %w", err)
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return fmt.Errorf("replace config: %w", err)
+	}
+	return nil
+}
