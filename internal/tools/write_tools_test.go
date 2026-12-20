@@ -406,8 +406,8 @@ func TestCreateBranch(t *testing.T) {
 		t.Fatalf("err = %v, want code %q", err, CodeInvalidArg)
 	}
 
-	// Invalid names.
-	for _, name := range []string{"-dash", "a..b", "1111111111111111111111111111111111111111", "HEAD"} {
+	// Invalid names (including sha-like names at both hash-format lengths).
+	for _, name := range []string{"-dash", "a..b", "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222222222222222222222222222", "HEAD"} {
 		_, err = callTool(t, createBranchTool(d, "writer"), CreateBranchInput{
 			repoInput: repoInput{Repo: "org/app"}, Branch: name,
 		})

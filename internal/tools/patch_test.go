@@ -64,6 +64,34 @@ func TestParsePatchModify(t *testing.T) {
 	}
 }
 
+// TestParsePatchSha256IndexLines verifies the patch parser stays
+// format-agnostic on sha256 repos: `index` lines carry 64-hex blob shas
+// (full or abbreviated), and only the trailing mode field is consumed.
+func TestParsePatchSha256IndexLines(t *testing.T) {
+	const (
+		oldSHA = "3b18e51d3b18e51d3b18e51d3b18e51d3b18e51d3b18e51d3b18e51d3b18e51d3b18e51d"
+		newSHA = "5ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45ea2ed45"
+	)
+	for name, indexLine := range map[string]string{
+		"full":       "index " + oldSHA + ".." + newSHA + " 100644",
+		"abbreviated": "index 3b18e51d..5ea2ed45 100644",
+		"no mode":    "index " + oldSHA + ".." + newSHA,
+	} {
+		t.Run(name, func(t *testing.T) {
+			patch := "diff --git a/file.txt b/file.txt\n" + indexLine + "\n" +
+				"--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-hello\n+world\n"
+			pp := mustParse(t, patch)
+			s := pp.sections[0]
+			if s.oldPath != "file.txt" || s.newPath != "file.txt" || !s.changed {
+				t.Errorf("section = %+v", s)
+			}
+			if indexLine[len(indexLine)-6:] == "100644" && s.newMode != "100644" {
+				t.Errorf("newMode = %q, want 100644", s.newMode)
+			}
+		})
+	}
+}
+
 func TestParsePatchNewFile(t *testing.T) {
 	pp := mustParse(t, `diff --git a/new.txt b/new.txt
 new file mode 100644

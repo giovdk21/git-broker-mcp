@@ -134,6 +134,35 @@ func TestParseStatusV2Fixtures(t *testing.T) {
 	})
 }
 
+func TestParseStatusV2Sha256Fixtures(t *testing.T) {
+	// sha256 repos (git init --object-format=sha256) emit 64-hex object
+	// IDs in the same porcelain v2 fields. The parser is field-position
+	// based, so the wider shas must parse identically.
+	const (
+		sha1 = "1111111111111111111111111111111111111111111111111111111111111111"
+		sha2 = "2222222222222222222222222222222222222222222222222222222222222222"
+	)
+	data := "# branch.oid " + sha1 + "\x00# branch.head main\x00" +
+		"1 .M N... 100644 100644 100644 " + sha1 + " " + sha2 + " file.txt\x00" +
+		"2 .R N... 100644 100644 100644 " + sha1 + " " + sha2 + " R100 new.txt\x00" +
+		"old.txt\x00" +
+		"u UU N... 100644 100644 100644 100644 " + sha1 + " " + sha2 + " " + sha1 + " conflict.txt\x00"
+	out, err := parseStatusV2(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.HeadSHA != sha1 || out.Branch != "main" || out.Clean {
+		t.Errorf("unexpected parse: %+v", out)
+	}
+	if len(out.Entries) != 3 {
+		t.Fatalf("entries = %+v, want 3", out.Entries)
+	}
+	if out.Entries[0].Path != "file.txt" || out.Entries[1].Path != "new.txt" ||
+		out.Entries[1].OrigPath != "old.txt" || out.Entries[2].Path != "conflict.txt" {
+		t.Errorf("entries = %+v", out.Entries)
+	}
+}
+
 func TestParseLogPageFixtures(t *testing.T) {
 	// Mirrors `git log --format=%H%x00%s%x00` (oneline): every
 	// field NUL-terminated, records separated by git's inter-commit "\n".
@@ -189,6 +218,14 @@ func TestParseLogPageFixtures(t *testing.T) {
 		if c.SHA == "FAKESHA" {
 			t.Errorf("forged record injected: %+v", c)
 		}
+	}
+
+	// sha256 repos emit 64-hex full shas in %H; the NUL-separated parse
+	// is length-agnostic.
+	sha256rec := record("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sha256 commit")
+	commits, hasMore = parseLogPage(sha256rec, 10)
+	if hasMore || len(commits) != 1 || len(commits[0].SHA) != 64 || commits[0].Subject != "sha256 commit" {
+		t.Errorf("sha256 parse = %+v/%v", commits, hasMore)
 	}
 }
 

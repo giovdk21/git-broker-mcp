@@ -59,12 +59,32 @@ func gitOutW(t *testing.T, dir string, args ...string) string {
 }
 
 func newWriteFixture(t *testing.T) *writeFixture {
+	return newWriteFixtureFormat(t, "")
+}
+
+// requireObjectFormat skips the test when the installed git cannot create
+// repos in the given object format (sha256 needs git >= 2.29).
+func requireObjectFormat(t *testing.T, format string) {
+	t.Helper()
+	dir := t.TempDir()
+	cmd := exec.Command("git", "init", "-q", "--object-format="+format, dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Skipf("git does not support --object-format=%s (need git >= 2.29): %v\n%s", format, err, out)
+	}
+}
+
+// newWriteFixtureFormat builds the write e2e fixture with repos in the
+// given git object format ("" = git's default, sha1).
+func newWriteFixtureFormat(t *testing.T, objectFormat string) *writeFixture {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping real-git e2e test in -short mode (quick local runs)")
 	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available on PATH")
+	}
+	if objectFormat != "" {
+		requireObjectFormat(t, objectFormat)
 	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -73,7 +93,11 @@ func newWriteFixture(t *testing.T) *writeFixture {
 
 	root := t.TempDir()
 	remote := filepath.Join(root, "remote.git")
-	gitOutW(t, "", "init", "-q", "--bare", "-b", "main", remote)
+	initArgs := []string{"init", "-q", "--bare", "-b", "main"}
+	if objectFormat != "" {
+		initArgs = append(initArgs, "--object-format="+objectFormat)
+	}
+	gitOutW(t, "", append(initArgs, remote)...)
 
 	// Host clone: origin is the bare repo's local path, so the discovered
 	// repo ID falls back to the path under the scan root: "org/app".

@@ -728,6 +728,67 @@ func contains(list []string, s string) bool {
 	return false
 }
 
+func TestValidateHexSHA(t *testing.T) {
+	// Settled rule (plan overview, "Hash-format support"): client-supplied
+	// full shas are 40 hex (sha1 repos) or 64 hex (sha256 repos).
+	valid := []string{
+		strings.Repeat("a", 40),
+		strings.Repeat("0123456789abcdef", 4)[:40],
+		strings.Repeat("b", 64),
+		strings.Repeat("0123456789abcdef", 4),
+		strings.ToUpper(strings.Repeat("c", 40)),
+		strings.ToUpper(strings.Repeat("d", 64)),
+	}
+	for _, sha := range valid {
+		if err := validateHexSHA(sha, "test_sha"); err != nil {
+			t.Errorf("validateHexSHA(%d chars) = %v, want nil", len(sha), err)
+		}
+	}
+	invalid := []string{
+		"",
+		strings.Repeat("a", 39),
+		strings.Repeat("a", 41),
+		strings.Repeat("a", 63),
+		strings.Repeat("a", 65),
+		strings.Repeat("g", 40), // non-hex
+		strings.Repeat("a", 40) + "~1",
+		"HEAD",
+	}
+	for _, sha := range invalid {
+		if err := validateHexSHA(sha, "test_sha"); err == nil {
+			t.Errorf("validateHexSHA(%q) = nil, want error", sha)
+		}
+	}
+}
+
+// TestShaLikeBranchNamesRejected confirms the branch-name guard rejects
+// names that look like a commit sha at BOTH object-format lengths (40-hex
+// sha1 and 64-hex sha256) — such names are ambiguous with shas in
+// rev-parse. The pattern check runs before any git invocation.
+func TestShaLikeBranchNamesRejected(t *testing.T) {
+	for _, name := range []string{
+		strings.Repeat("1", 40),
+		strings.Repeat("2", 64),
+		strings.Repeat("abcdef", 10) + "abcd", // 64 hex
+	} {
+		if !hexSHAPattern.MatchString(name) {
+			t.Errorf("hexSHAPattern does not match %d-char name %q", len(name), name)
+		}
+	}
+	// Near-misses must NOT be treated as shas (they are valid branch names).
+	for _, name := range []string{
+		strings.Repeat("1", 39),
+		strings.Repeat("1", 41),
+		strings.Repeat("1", 63),
+		strings.Repeat("1", 65),
+		"deadbeef", // short hex is a fine branch name
+	} {
+		if hexSHAPattern.MatchString(name) {
+			t.Errorf("hexSHAPattern unexpectedly matches %q", name)
+		}
+	}
+}
+
 func TestValidateRef(t *testing.T) {
 	valid := []string{"main", "feature/x", "HEAD", "HEAD~1", "HEAD^2", "v1.2.3", "abc123def", "a/b/c/d"}
 	for _, ref := range valid {
