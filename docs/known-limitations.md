@@ -1,0 +1,72 @@
+# Known limitations
+
+Deliberate limits of git-broker-mcp v1. None of these are bugs; each is a
+scoped decision with a documented reason. Possible v2 explorations are noted
+where they exist.
+
+## Clients and sessions
+
+- **One client per broker.** No cross-client lockfile in v1 — run one broker
+  per client, or accept that two clients sharing a broker can interleave
+  operations on the same repo. The per-repo mutex still serializes individual
+  operations, so concurrent requests cannot corrupt a repo, but multi-client
+  workflows are not coordinated.
+- **A stateful MCP session stays bound to the token that created it.**
+  Presenting a different valid token with an existing session ID keeps the
+  original identity. Acceptable under one-client-per-broker; stateless mode
+  is the escape hatch.
+
+## Tool surface (by design)
+
+- **No `stash`, `reset --hard`, `rebase`, or arbitrary ref manipulation.**
+  The tool surface is one narrow tool per operation; anything not listed in
+  the README does not exist. History rewriting on the host would break the
+  dual-history sync model.
+- **Force-push is denied by default** (`push.force_push: false`) and must be
+  explicitly enabled per token, on top of the allow/deny branch rules.
+- **Downstream sync (host → client) is patch-based.** The broker computes the
+  diff between host-old and host-new trees and hands out a download URL; the
+  client applies it locally and re-verifies via tree hash. Native git-object
+  transfer / broker-as-origin is a possible v2 exploration (blocked in v1 by
+  unrelated-histories on pull).
+- **No hot-reload.** Config changes require restarting `serve` — deliberate,
+  keeps the running server's security posture immutable.
+- **Bootstrap into a non-empty repo is refused** without an explicit
+  override; the override snapshots existing refs to
+  `refs/heads/backup/pre-bootstrap-<timestamp>` first.
+
+## Forge tier
+
+- **Forge CLI availability is a startup snapshot.** `gh`/`glab` are
+  auto-discovered at serve startup (PATH or `forge.*_binary`); resolution
+  caches failures, so installing a CLI while the broker runs requires a
+  restart before `list_repos` advertises it and merge-tier tools can use it.
+- **Binary presence ≠ auth.** `forge_cli_available` means the binary was
+  found; credential auth is verified per call (`gh/glab auth status`
+  preflight, cached on success only). A repo can advertise an available CLI
+  whose credential lacks the scope for a given operation — that surfaces as
+  `forge_denied` with an operator-actionable message.
+- **Deferred forge features:** reply-to-review-thread, CI log retrieval via
+  the data plane, thread resolve/unresolve.
+- **`create_pr` is GitHub-only and `create_mr` GitLab-only** (each points at
+  the other on the wrong forge); the rest of the merge tier is
+  forge-agnostic.
+
+## Hash formats
+
+- **sha256 repos need git ≥ 2.29** (`git init --object-format=sha256`).
+  Older gits cannot create or operate on sha256 repos; the broker treats all
+  shas as opaque strings, so sha1 and sha256 repos work identically otherwise.
+- **Data-plane checksums are always sha256**, independent of the repo's
+  object format.
+
+## Platform notes
+
+- **Config mode `0600` is enforced on POSIX only.** Windows ACLs do not map
+  to mode bits — keep the config inside the user profile (the default
+  location does).
+- **SIGTERM exists only on POSIX.** On Windows, Ctrl-C is handled; a Git
+  Bash `kill` is `TerminateProcess` and cannot be caught.
+- **The config editor's native folder dialog** needs PowerShell (Windows,
+  always present), `osascript` (macOS, always present), or `zenity`/`kdialog`
+  (Linux — install one, or type the path in the editor).
