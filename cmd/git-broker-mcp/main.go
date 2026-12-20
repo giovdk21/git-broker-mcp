@@ -5,7 +5,7 @@
 // Subcommands:
 //
 //	git-broker-mcp serve  --config-file broker.json   (default; long-running server)
-//	git-broker-mcp config                        (one-shot config UI, phase 5)
+//	git-broker-mcp config                        (one-shot config UI, not yet implemented)
 package main
 
 import (
@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -25,6 +26,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/audit"
 	"github.com/giovdk21/git-broker-mcp/internal/auth"
 	"github.com/giovdk21/git-broker-mcp/internal/config"
+	"github.com/giovdk21/git-broker-mcp/internal/dataplane"
 	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 	"github.com/giovdk21/git-broker-mcp/internal/tools"
@@ -51,7 +53,7 @@ func run(args []string) int {
 		if err != nil {
 			defaultPath = "broker.json"
 		}
-		fmt.Fprintf(os.Stderr, "git-broker-mcp config: the one-shot config UI lands in phase 5; it will edit %s by default\n", defaultPath)
+		fmt.Fprintf(os.Stderr, "git-broker-mcp config: the one-shot config UI is not yet implemented; it will edit %s by default\n", defaultPath)
 		fmt.Fprintln(os.Stderr, "for now, create or edit the JSON file directly (see README)")
 		return 1
 	default:
@@ -75,7 +77,7 @@ func runServe(args []string) int {
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			fmt.Fprintf(os.Stderr, "git-broker-mcp: config file not found: %s\n", *configPath)
-			fmt.Fprintln(os.Stderr, "create it there, pass --config-file <path>, or run `git-broker-mcp config` (one-shot editor, landing in phase 5)")
+			fmt.Fprintln(os.Stderr, "create it there, pass --config-file <path>, or run `git-broker-mcp config` (one-shot editor, not yet implemented)")
 			return 1
 		}
 		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
@@ -141,20 +143,54 @@ func runServe(args []string) int {
 		return 1
 	}
 
+	// Data plane: out-of-band upload/download endpoints for bulk data
+	// (patches, file contents, diffs). Capability URLs are built from the
+	// public URL so client harnesses can reach them.
+	publicURL := cfg.Server.PublicURL
+	if publicURL == "" {
+		host, port, err := net.SplitHostPort(cfg.Server.Listen)
+		if err != nil {
+			// Config validation already requires host:port; fail fast
+			// rather than hand out unusable relative capability URLs.
+			fmt.Fprintf(os.Stderr, "git-broker-mcp: server.listen %q is not host:port: %v\n", cfg.Server.Listen, err)
+			return 1
+		}
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			host = "127.0.0.1"
+			slog.Warn("server.listen is a wildcard address; data-plane URLs will point at 127.0.0.1 — set server.public_url so remote clients can reach them")
+		}
+		publicURL = "http://" + net.JoinHostPort(host, port)
+	}
+	dpStore, err := dataplane.NewStore(dataplane.Options{
+		PublicURL: publicURL,
+		Audit:     auditLog,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
+		return 1
+	}
+	defer dpStore.Close()
+
 	handler := tools.NewHandler(&tools.Deps{
-		ACL:     aclDB,
-		Scanner: scanner,
-		Audit:   auditLog,
-		Auth:    authenticator,
-		Author:  author,
-		Version: Version,
-		Git:     executor,
-		Locks:   gitx.NewLocker(),
-		Fetch:   tools.NewFetchThrottle(cfg.Git.FetchThrottle()),
+		ACL:         aclDB,
+		Scanner:     scanner,
+		Audit:       auditLog,
+		Auth:        authenticator,
+		Author:      author,
+		AuthorName:  cfg.HostIdentity.Name,
+		AuthorEmail: cfg.HostIdentity.Email,
+		Version:     Version,
+		Git:         executor,
+		Locks:       gitx.NewLocker(),
+		Fetch:       tools.NewFetchThrottle(cfg.Git.FetchThrottle()),
+		DataPlane:   dpStore,
+		Endpoint:    cfg.Server.Endpoint,
 	})
 
+	// The handler dispatches between the MCP endpoint and the data-plane
+	// endpoints internally, so it is mounted at the root.
 	mux := http.NewServeMux()
-	mux.Handle(cfg.Server.Endpoint, handler)
+	mux.Handle("/", handler)
 
 	// ReadHeaderTimeout and IdleTimeout guard against slow clients holding
 	// connections open. Read/WriteTimeout are deliberately unset: Streamable
