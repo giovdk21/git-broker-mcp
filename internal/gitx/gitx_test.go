@@ -401,7 +401,7 @@ func TestRedactURLs(t *testing.T) {
 	}
 }
 
-// TestStdinNullUnlessFed verifies the prompt-safety property (phase 5.3):
+// TestStdinNullUnlessFed verifies the prompt-safety property:
 // a subprocess that tries to read stdin — a prompting git — gets the null
 // device and exits immediately instead of blocking forever, while GitStdin
 // deliberately feeds broker-controlled input.

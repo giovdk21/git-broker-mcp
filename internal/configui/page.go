@@ -8,8 +8,7 @@ import (
 	"net/http"
 )
 
-// pageTemplate is the editor UI: the approved prototype's flow and layout
-// (tmp/config-prototype.html), wired to the server endpoints. The initial
+// pageTemplate is the editor UI, wired to the server endpoints. The initial
 // state is embedded as JSON; existing secrets are never part of it.
 //
 //go:embed page.html

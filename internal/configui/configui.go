@@ -3,12 +3,12 @@
 // unguessable URL path token) that lets the operator edit config.json in a
 // browser and save atomically. Stdlib only (html/template + net/http).
 //
-// Design (settled in tmp/plan-overview.md, phase 5 §5.1 addendum):
+// Design:
 //   - The initial page is server-rendered with the editor state embedded as
-//     JSON (existing secrets are NOT embedded); editing runs client-side
-//     following the approved prototype flow; Save POSTs the full state and
-//     the server is authoritative: it merges edits onto the loaded config,
-//     validates, and writes via config.Save (temp file → 0600 → rename).
+//     JSON (existing secrets are NOT embedded); editing runs client-side;
+//     Save POSTs the full state and the server is authoritative: it merges
+//     edits onto the loaded config, validates, and writes via config.Save
+//     (temp file → 0600 → rename).
 //   - The native folder dialog is opened by this Go process (os/exec) —
 //     browsers cannot reveal absolute paths to a page.
 //   - Scanning is server-side via repos.Scanner, so repo IDs and forge

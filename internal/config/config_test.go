@@ -307,8 +307,8 @@ func TestSavePreservesExplicitEmptyDeny(t *testing.T) {
 	}
 }
 
-// TestWindowsPathJSONRoundTrip verifies (phase 5.2) that config paths with
-// drive letters and backslashes — the brief's `D:\code` example — survive
+// TestWindowsPathJSONRoundTrip verifies that config paths with
+// drive letters and backslashes (e.g. `D:\code`) survive
 // JSON encoding exactly: no separator mangling, no escaping loss, in both
 // directions. Validate is bypassed here (those paths need not exist on the
 // test machine); the full Save/Load path is exercised on Windows CI where

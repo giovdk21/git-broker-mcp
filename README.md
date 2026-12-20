@@ -232,7 +232,7 @@ named refs, never a detached HEAD.
 ## Known limitations
 
 See [docs/known-limitations.md](docs/known-limitations.md). Short version:
-one client per broker (no cross-client lockfile in v1); no `stash`/`reset
+one client per broker (no cross-client lockfile yet); no `stash`/`reset
 --hard`/`rebase` tools by design; downstream sync is patch-based; force-push
 is denied by default; a stateful MCP session stays bound to the token that
 created it; forge CLI availability is a startup snapshot.

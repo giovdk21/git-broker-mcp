@@ -275,7 +275,7 @@
   <section class="card">
     <details class="advanced" id="advanced-details">
       <summary><span class="step">⚙</span> Advanced (server, identity, audit, git/forge tuning)</summary>
-      <p class="hint">Written to broker.json as-is. Fields not shown here (forge_overrides, forge config dirs) are preserved untouched from the existing file.</p>
+      <p class="hint">Written to config.json as-is. Fields not shown here (forge_overrides, forge config dirs) are preserved untouched from the existing file.</p>
       <div class="adv-grid">
         <label for="adv-listen">server.listen</label>
         <input id="adv-listen" type="text" spellcheck="false">
@@ -924,7 +924,7 @@ function updateSaveBar() {
     : grants.length === 0
       ? 'Grant at least one permission to continue.'
       : grants.length + (grants.length === 1 ? ' grant' : ' grants') + ' across ' + tokenCount +
-        (tokenCount === 1 ? ' token' : ' tokens') + ' · generates the token-centric broker.json.';
+        (tokenCount === 1 ? ' token' : ' tokens') + ' · generates the token-centric config.json.';
 }
 
 $('save-btn').addEventListener('click', async () => {

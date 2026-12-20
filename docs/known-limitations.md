@@ -1,12 +1,12 @@
 # Known limitations
 
-Deliberate limits of git-broker-mcp v1. None of these are bugs; each is a
-scoped decision with a documented reason. Possible v2 explorations are noted
-where they exist.
+Deliberate limits of git-broker-mcp. None of these are bugs; each is a
+scoped decision with a documented reason. Possible future explorations are
+noted where they exist.
 
 ## Clients and sessions
 
-- **One client per broker.** No cross-client lockfile in v1 — run one broker
+- **One client per broker.** No cross-client lockfile yet — run one broker
   per client, or accept that two clients sharing a broker can interleave
   operations on the same repo. The per-repo mutex still serializes individual
   operations, so concurrent requests cannot corrupt a repo, but multi-client
@@ -27,7 +27,7 @@ where they exist.
 - **Downstream sync (host → client) is patch-based.** The broker computes the
   diff between host-old and host-new trees and hands out a download URL; the
   client applies it locally and re-verifies via tree hash. Native git-object
-  transfer / broker-as-origin is a possible v2 exploration (blocked in v1 by
+  transfer / broker-as-origin is a possible future exploration (blocked for now by
   unrelated-histories on pull).
 - **No hot-reload.** Config changes require restarting `serve` — deliberate,
   keeps the running server's security posture immutable.
