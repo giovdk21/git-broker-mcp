@@ -1,10 +1,26 @@
 package config
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 )
+
+// absPath builds a genuinely absolute path for the current platform, so the
+// validation tests exercise real absolute paths on every CI OS (a Windows-
+// style "C:/..." literal is not absolute on Linux/macOS).
+func absPath(t *testing.T, elems ...string) string {
+	t.Helper()
+	p, err := filepath.Abs(filepath.Join(elems...))
+	if err != nil {
+		t.Fatalf("filepath.Abs: %v", err)
+	}
+	if !filepath.IsAbs(p) {
+		t.Fatalf("filepath.Abs returned non-absolute %q", p)
+	}
+	return p
+}
 
 func TestGitConfigDefaults(t *testing.T) {
 	var g GitConfig
@@ -26,7 +42,7 @@ func TestGitConfigDefaults(t *testing.T) {
 
 func TestGitConfigValidation(t *testing.T) {
 	cfg := validConfig(t)
-	cfg.Git = GitConfig{Binary: "C:/tools/git.exe", TimeoutSeconds: 10, FetchTimeoutSeconds: 60, FetchThrottleSeconds: 5}
+	cfg.Git = GitConfig{Binary: absPath(t, "tools", "git.exe"), TimeoutSeconds: 10, FetchTimeoutSeconds: 60, FetchThrottleSeconds: 5}
 	if err := Validate(cfg); err != nil {
 		t.Fatalf("valid git section rejected: %v", err)
 	}
@@ -50,7 +66,7 @@ func TestGitConfigValidation(t *testing.T) {
 	}
 
 	cfg = validConfig(t)
-	cfg.Git = GitConfig{HomeDir: "C:/broker/home"}
+	cfg.Git = GitConfig{HomeDir: absPath(t, "broker", "home")}
 	if err := Validate(cfg); err != nil {
 		t.Errorf("absolute git.home_dir rejected: %v", err)
 	}
