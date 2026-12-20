@@ -1,7 +1,10 @@
 # GoReleaser configuration. Docs: https://goreleaser.com/customization/
-# Pre-release: tag v0.1.0-rc.1 (suffix marks it as a GitHub pre-release).
+# Pre-release: tag v0.1.0-rc.1 (prerelease: auto marks suffix tags as pre-releases).
 # Stable:      tag v0.1.0.
 version: 2
+
+release:
+  prerelease: auto
 
 builds:
   - main: ./cmd/git-broker-mcp
