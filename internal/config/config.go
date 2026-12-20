@@ -4,7 +4,7 @@
 // readable by group/other (mode 0600); Load refuses world-readable files.
 // On Windows the mode-bit check is skipped (Windows ACLs don't map to mode
 // bits) — keep the file inside the user profile. Save writes atomically
-// (temp file + chmod 0600 + rename) and is used by the phase 5 config UI.
+// (temp file + chmod 0600 + rename) and is used by the config editor.
 package config
 
 import (
@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -32,7 +33,7 @@ const MinSecretLength = 16
 //   - macOS:   ~/Library/Application Support/git-broker-mcp/broker.json
 //   - Linux:   ~/.config/git-broker-mcp/broker.json
 //
-// Both `serve` and the phase 5 `config` editor default to this path so the
+// Both `serve` and the `config` editor default to this path so the
 // operator never has to pass --config-file; the flag remains as an override.
 // A user-profile location also keeps the file out of reach of other users,
 // which matters because the 0600 mode-bit check is skipped on Windows.
@@ -60,6 +61,11 @@ type ServerConfig struct {
 	Listen         string   `json:"listen"`
 	Endpoint       string   `json:"endpoint"`
 	AllowedOrigins []string `json:"allowed_origins,omitempty"`
+	// PublicURL is the base URL clients use to reach the broker, e.g.
+	// "http://192.168.56.1:8765". Data-plane capability URLs
+	// (uploads/downloads) are built from it. Empty means derive from
+	// listen (wildcard addresses fall back to 127.0.0.1 with a warning).
+	PublicURL string `json:"public_url,omitempty"`
 }
 
 // ScanConfig configures repository discovery.
@@ -86,7 +92,7 @@ type Token struct {
 	Push   *PushRules        `json:"push,omitempty"`
 }
 
-// PushRules configures per-token branch push rules (enforced in phase 3).
+// PushRules configures per-token branch push rules (enforced by the push tool).
 // Glob semantics: see internal/glob. Defaults apply per field: an omitted
 // deny list falls back to protecting main and master (an explicit "deny": []
 // protects nothing), an omitted allow list allows every branch, and
@@ -216,6 +222,12 @@ func Validate(cfg *Config) error {
 	for _, o := range cfg.Server.AllowedOrigins {
 		if _, err := auth.NormalizeOrigin(o); err != nil {
 			add("server.allowed_origins: %v", err)
+		}
+	}
+	if cfg.Server.PublicURL != "" {
+		u, err := url.Parse(cfg.Server.PublicURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" {
+			add("server.public_url %q: must be an http(s)://host[:port] base URL with no path", cfg.Server.PublicURL)
 		}
 	}
 
