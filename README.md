@@ -7,9 +7,10 @@ The broker runs on a hardened host and holds the credentials (`~/.ssh`,
 Streamable HTTP with a per-token bearer credential, and the broker exposes
 only the operator-placed clones on disk, filtered per token + ACL.
 
-**Status:** phase 1 (core) implemented — token auth, repo discovery,
-`list_repos`, audit log. Read/write/merge tools land in phases 2–4; the
-one-shot config UI in phase 5.
+**Status:** phases 1–2 implemented — token auth, repo discovery, `list_repos`,
+and the full read tier (`status`, `log`, `diff`, `show_file`, `list_branches`,
+`fetch`, `verify`) running through a hardened subprocess executor. Write and
+merge tools land in phases 3–4; the one-shot config UI in phase 5.
 
 ## Build
 
@@ -62,12 +63,47 @@ clone's `origin` URL. Clients connect to `http://<host>:8765/mcp` with
 `Authorization: Bearer <secret>` and call `list_repos` to see their authorized
 repos. Every request is appended to the JSONL audit log.
 
+An optional `git` section tunes the subprocess executor (all fields optional,
+defaults shown):
+
+```json
+"git": {
+  "binary": "C:/tools/git/bin/git.exe",
+  "home_dir": "C:/broker/home",
+  "timeout_seconds": 30,
+  "fetch_timeout_seconds": 120,
+  "fetch_throttle_seconds": 30
+}
+```
+
+All git commands run with direct argv (never a shell), an isolated whitelist
+environment (broker-owned `HOME`, `GIT_TERMINAL_PROMPT=0`, askpass disabled,
+ssh `BatchMode`), per-command timeouts that kill the whole process tree, and a
+per-repo mutex. `fetch` is rate-limited per repo; throttled calls return
+cached state.
+
+**Credentials.** The isolated `HOME` means git subprocesses deliberately
+cannot see your real home directory — so `fetch` (and the future write tools)
+can only authenticate if you provision the broker's credentials into the
+broker-owned `HOME`. By default that is `<user-cache-dir>/git-broker-mcp/home`;
+set `git.home_dir` to point at a directory you control instead. Into that
+directory place what your remotes need, e.g. `.ssh/` (keys plus
+`known_hosts`) for SSH remotes, or a `.gitconfig` with a `credential` helper
+for HTTPS remotes. Without provisioned credentials, fetches of
+authentication-requiring remotes fail closed (askpass exits 1, ssh
+`BatchMode`) rather than prompting or leaking the server's environment.
+
 ## Develop
 
 ```sh
-go test ./...     # unit + end-to-end tests (real MCP client over HTTP)
-go vet ./...      # CI gates on gofmt, vet, tests, build (see .github/workflows)
+go test ./...           # full suite: unit + parser fixtures + offline real-git integration/e2e
+go test -short ./...    # quick local run: skips real-git integration tests
+go vet ./...            # CI gates on gofmt, vet, tests, build (see .github/workflows)
 ```
+
+The real-git tests are fully offline — remotes are local bare repos in temp
+dirs, so no test ever contacts a network or live forge. CI runs the full suite
+on every push across all three OSes.
 
 CI also runs a dependency age gate (`cmd/dep-age-gate`): any module released
 less than 14 days ago fails the build — the Go equivalent of pnpm's

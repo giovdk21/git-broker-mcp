@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/giovdk21/git-broker-mcp/internal/acl"
 	"github.com/giovdk21/git-broker-mcp/internal/auth"
@@ -51,6 +52,7 @@ type Config struct {
 	HostIdentity   HostIdentity      `json:"host_identity"`
 	Tokens         map[string]Token  `json:"tokens"`
 	Audit          AuditConfig       `json:"audit"`
+	Git            GitConfig         `json:"git,omitempty"`
 }
 
 // ServerConfig configures the MCP HTTP listener.
@@ -98,6 +100,59 @@ type PushRules struct {
 // AuditConfig configures the append-only JSONL audit log.
 type AuditConfig struct {
 	Path string `json:"path"`
+}
+
+// GitConfig configures the hardened subprocess executor (internal/gitx).
+// All durations are seconds; zero or omitted means the default applies.
+type GitConfig struct {
+	// Binary overrides the git binary path (must be absolute). Empty means
+	// resolve via PATH lookup.
+	Binary string `json:"binary,omitempty"`
+	// HomeDir overrides the broker-owned HOME for git subprocesses (must be
+	// absolute). Empty means a directory under the user cache dir. Point it
+	// at a directory provisioned with the broker's credentials (ssh keys,
+	// known_hosts, gitconfig with any credential helper) so that fetch and
+	// later write tools can authenticate to remotes; the isolated default
+	// HOME deliberately cannot see the operator's real home directory.
+	HomeDir string `json:"home_dir,omitempty"`
+	// TimeoutSeconds is the default per-command timeout (default 30).
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+	// FetchTimeoutSeconds is the timeout for fetch (default 120).
+	FetchTimeoutSeconds int `json:"fetch_timeout_seconds,omitempty"`
+	// FetchThrottleSeconds is the minimum interval between fetches of one
+	// repo (default 30); faster repeat calls are answered from cached state.
+	FetchThrottleSeconds int `json:"fetch_throttle_seconds,omitempty"`
+}
+
+// Default git executor settings.
+const (
+	DefaultGitTimeout       = 30 * time.Second
+	DefaultGitFetchTimeout  = 120 * time.Second
+	DefaultGitFetchThrottle = 30 * time.Second
+)
+
+// Timeout returns the configured default command timeout or the default.
+func (g GitConfig) Timeout() time.Duration {
+	if g.TimeoutSeconds <= 0 {
+		return DefaultGitTimeout
+	}
+	return time.Duration(g.TimeoutSeconds) * time.Second
+}
+
+// FetchTimeout returns the configured fetch timeout or the default.
+func (g GitConfig) FetchTimeout() time.Duration {
+	if g.FetchTimeoutSeconds <= 0 {
+		return DefaultGitFetchTimeout
+	}
+	return time.Duration(g.FetchTimeoutSeconds) * time.Second
+}
+
+// FetchThrottle returns the configured fetch throttle interval or the default.
+func (g GitConfig) FetchThrottle() time.Duration {
+	if g.FetchThrottleSeconds <= 0 {
+		return DefaultGitFetchThrottle
+	}
+	return time.Duration(g.FetchThrottleSeconds) * time.Second
 }
 
 // Load reads, permission-checks, parses, and validates the config at path.
@@ -239,6 +294,23 @@ func Validate(cfg *Config) error {
 	// audit
 	if cfg.Audit.Path == "" {
 		add("audit.path is required")
+	}
+
+	// git executor
+	if cfg.Git.Binary != "" && !filepath.IsAbs(cfg.Git.Binary) {
+		add("git.binary %q must be an absolute path", cfg.Git.Binary)
+	}
+	if cfg.Git.HomeDir != "" && !filepath.IsAbs(cfg.Git.HomeDir) {
+		add("git.home_dir %q must be an absolute path", cfg.Git.HomeDir)
+	}
+	for name, v := range map[string]int{
+		"timeout_seconds":        cfg.Git.TimeoutSeconds,
+		"fetch_timeout_seconds":  cfg.Git.FetchTimeoutSeconds,
+		"fetch_throttle_seconds": cfg.Git.FetchThrottleSeconds,
+	} {
+		if v < 0 {
+			add("git.%s must be >= 0 (0 means the default applies)", name)
+		}
 	}
 
 	if len(errs) > 0 {

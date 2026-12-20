@@ -25,6 +25,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/audit"
 	"github.com/giovdk21/git-broker-mcp/internal/auth"
 	"github.com/giovdk21/git-broker-mcp/internal/config"
+	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 	"github.com/giovdk21/git-broker-mcp/internal/tools"
 )
@@ -129,6 +130,17 @@ func runServe(args []string) int {
 		return 1
 	}
 
+	executor, err := gitx.New(gitx.Options{
+		GitPath:      cfg.Git.Binary,
+		HomeDir:      cfg.Git.HomeDir,
+		Timeout:      cfg.Git.Timeout(),
+		FetchTimeout: cfg.Git.FetchTimeout(),
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
+		return 1
+	}
+
 	handler := tools.NewHandler(&tools.Deps{
 		ACL:     aclDB,
 		Scanner: scanner,
@@ -136,6 +148,9 @@ func runServe(args []string) int {
 		Auth:    authenticator,
 		Author:  author,
 		Version: Version,
+		Git:     executor,
+		Locks:   gitx.NewLocker(),
+		Fetch:   tools.NewFetchThrottle(cfg.Git.FetchThrottle()),
 	})
 
 	mux := http.NewServeMux()
