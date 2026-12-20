@@ -1,0 +1,348 @@
+// Package gitx is the hardened subprocess executor for git (and later gh /
+// glab). Every repo operation in the broker flows through here.
+//
+// Security properties:
+//   - Direct argv via os/exec, never a shell: metacharacters in arguments are
+//     treated literally.
+//   - Isolated environment: a whitelist (PATH, broker-owned HOME, non-
+//     interactive git settings, LC_ALL=C), never the server's full
+//     environment. Later phases extend the whitelist deliberately (e.g. a
+//     GH_CONFIG_DIR for gh auth) — never by inheriting everything.
+//   - Non-interactive: GIT_TERMINAL_PROMPT=0, askpass helpers pointed at a
+//     no-op script that exits 1 (fail closed), ssh BatchMode via
+//     GIT_SSH_COMMAND.
+//   - Explicit binary resolution: configured absolute path wins, else
+//     LookPath; .exe-aware on Windows; clear error when missing.
+//   - Context timeout on every command; on timeout or cancellation the whole
+//     process tree is killed (git spawns ssh, helpers, hooks), and a non-zero
+//     exit becomes a structured *Error.
+//   - Command environments are never logged (they may hold credentials in
+//     later phases).
+//
+// Error is also the broker-wide structured error type: tools use it for
+// repo_not_found, invalid_argument, throttled, etc., so every tool failure
+// carries a stable code, a message, and a retryable flag.
+package gitx
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+// Structured error codes. Tools add their own (repo_not_found,
+// invalid_argument, not_found, throttled, authz_denied) using the same type.
+const (
+	CodeTimeout        = "timeout"
+	CodeCancelled      = "cancelled"
+	CodeGitError       = "git_error"
+	CodeBinaryNotFound = "binary_not_found"
+)
+
+// Error is a structured tool/executor failure: stable code, human message,
+// retryable hint, and (capped, URL-redacted) stderr for git failures.
+type Error struct {
+	Code      string
+	Message   string
+	Retryable bool
+	Stderr    string
+}
+
+func (e *Error) Error() string {
+	s := e.Code + ": " + e.Message
+	if e.Retryable {
+		s += " (retryable)"
+	}
+	if e.Stderr != "" {
+		s += ": " + e.Stderr
+	}
+	return s
+}
+
+// Result is the captured output of one command.
+type Result struct {
+	Stdout string
+	Stderr string
+	// Truncated reports that stdout exceeded the capture cap and was cut.
+	Truncated bool
+}
+
+const (
+	// maxCapture caps captured stdout per command (diff protection; tools
+	// apply their own smaller caps on top).
+	maxCapture = 64 << 20
+	// maxStderr caps captured stderr kept in memory and in errors.
+	maxStderr = 64 << 10
+	// stderrInError caps the stderr fragment embedded in an Error.
+	stderrInError = 4 << 10
+)
+
+// capWriter discards writes beyond limit and records the overflow.
+type capWriter struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (w *capWriter) Write(p []byte) (int, error) {
+	if w.buf.Len()+len(p) > w.limit {
+		w.truncated = true
+		if room := w.limit - w.buf.Len(); room > 0 {
+			w.buf.Write(p[:room])
+		}
+		return len(p), nil
+	}
+	return w.buf.Write(p)
+}
+
+// Options configures an Executor.
+type Options struct {
+	// GitPath is a configured absolute path to the git binary. Empty means
+	// resolve via LookPath. On Windows a missing .exe suffix is retried.
+	GitPath string
+	// Timeout is the default per-command timeout (<= 0 means 30s).
+	Timeout time.Duration
+	// FetchTimeout is the timeout for fetch operations (<= 0 means 120s).
+	FetchTimeout time.Duration
+	// HomeDir is the broker-owned HOME for subprocesses. Empty means a
+	// directory under the user cache dir. Tests override it with t.TempDir().
+	HomeDir string
+}
+
+// Executor runs git commands with the hardened settings above.
+type Executor struct {
+	gitPath      string
+	env          []string
+	Timeout      time.Duration
+	FetchTimeout time.Duration
+
+	// stdin is nil in production (children get the null device — git must
+	// never read stdin). Tests set it to exercise timeout kills.
+	stdin io.Reader
+}
+
+// New resolves the git binary, prepares the broker-owned HOME (including a
+// no-op askpass script), and builds the whitelist environment.
+func New(opts Options) (*Executor, error) {
+	gitPath, err := resolveBinary(opts.GitPath, "git")
+	if err != nil {
+		return nil, err
+	}
+	home := opts.HomeDir
+	if home == "" {
+		cache, err := os.UserCacheDir()
+		if err != nil {
+			return nil, fmt.Errorf("gitx: user cache dir for broker HOME: %w", err)
+		}
+		home = filepath.Join(cache, "git-broker-mcp", "home")
+	}
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		return nil, fmt.Errorf("gitx: create broker HOME %s: %w", home, err)
+	}
+	// No-op askpass: exits 1 so any prompt attempt fails closed instead of
+	// blocking. Git for Windows runs askpass helpers through its bundled
+	// sh, so the shebang script works there too.
+	askpass := filepath.Join(home, "askpass")
+	if err := os.WriteFile(askpass, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		return nil, fmt.Errorf("gitx: write askpass helper: %w", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(askpass, 0o700); err != nil {
+			return nil, fmt.Errorf("gitx: chmod askpass helper: %w", err)
+		}
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	fetchTimeout := opts.FetchTimeout
+	if fetchTimeout <= 0 {
+		fetchTimeout = 120 * time.Second
+	}
+	return &Executor{
+		gitPath:      gitPath,
+		env:          buildEnv(home, askpass),
+		Timeout:      timeout,
+		FetchTimeout: fetchTimeout,
+	}, nil
+}
+
+// resolveBinary applies the configured-path override (absolute, .exe-aware on
+// Windows) or falls back to LookPath. A missing binary is a clear,
+// structured error.
+func resolveBinary(configured, name string) (string, error) {
+	if configured != "" {
+		candidates := []string{configured}
+		if runtime.GOOS == "windows" && filepath.Ext(configured) == "" {
+			candidates = append(candidates, configured+".exe")
+		}
+		for _, c := range candidates {
+			if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
+				abs, err := filepath.Abs(c)
+				if err != nil {
+					return "", &Error{Code: CodeBinaryNotFound, Message: fmt.Sprintf("resolve %s: %v", c, err)}
+				}
+				return abs, nil
+			}
+		}
+		return "", &Error{
+			Code:    CodeBinaryNotFound,
+			Message: fmt.Sprintf("configured %s binary not found at %q (tried %s)", name, configured, strings.Join(candidates, ", ")),
+		}
+	}
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return "", &Error{
+			Code:    CodeBinaryNotFound,
+			Message: fmt.Sprintf("%s binary not found on PATH; set git.binary in the config to an absolute path", name),
+		}
+	}
+	return path, nil
+}
+
+// buildEnv returns the whitelist environment for subprocesses. PATH is
+// inherited (ssh and remote helpers must be findable); everything else is
+// broker-controlled. The server's full environment is never inherited, so
+// secrets in the server process cannot leak into git children.
+func buildEnv(home, askpass string) []string {
+	env := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + home,
+		"XDG_CONFIG_HOME=" + home,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ASKPASS=" + askpass,
+		"SSH_ASKPASS=" + askpass,
+		"GIT_SSH_COMMAND=ssh -oBatchMode=yes",
+		"GIT_LITERAL_PATHSPECS=1",
+		"LC_ALL=C",
+	}
+	if runtime.GOOS == "windows" {
+		// Windows processes need SYSTEMROOT to start (winsock init).
+		if root := os.Getenv("SYSTEMROOT"); root != "" {
+			env = append(env, "SYSTEMROOT="+root)
+		}
+	}
+	return env
+}
+
+// Git runs a git command in dir with the default timeout.
+func (e *Executor) Git(ctx context.Context, dir string, args ...string) (Result, error) {
+	return e.GitTimeout(ctx, dir, e.Timeout, args...)
+}
+
+// GitTimeout runs a git command in dir with an explicit timeout.
+func (e *Executor) GitTimeout(ctx context.Context, dir string, timeout time.Duration, args ...string) (Result, error) {
+	return e.run(ctx, dir, timeout, e.gitPath, args...)
+}
+
+// run executes one command with the isolated environment and a timeout.
+// Cancellation kills the whole process tree (see kill_unix.go /
+// kill_windows.go), not just the direct child: git spawns ssh, remote
+// helpers, and hooks that would otherwise survive a timeout.
+func (e *Executor) run(ctx context.Context, dir string, timeout time.Duration, bin string, args ...string) (Result, error) {
+	var res Result
+	if timeout <= 0 {
+		timeout = e.Timeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := exec.Command(bin, args...)
+	cmd.Dir = dir
+	cmd.Env = e.env
+	cmd.Stdin = e.stdin // nil → null device: git never reads stdin
+	out := &capWriter{limit: maxCapture}
+	errBuf := &capWriter{limit: maxStderr}
+	cmd.Stdout = out
+	cmd.Stderr = errBuf
+	setProcAttr(cmd)
+
+	if err := cmd.Start(); err != nil {
+		res.Stderr = errBuf.buf.String()
+		return res, &Error{
+			Code:    CodeGitError,
+			Message: fmt.Sprintf("start %s: %v", filepath.Base(bin), err),
+			Stderr:  clip(res.Stderr, stderrInError),
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var runErr error
+	select {
+	case runErr = <-done:
+	case <-ctx.Done():
+		killTree(cmd)
+		runErr = <-done
+	}
+	res.Stdout = out.buf.String()
+	res.Stderr = errBuf.buf.String()
+	res.Truncated = out.truncated
+
+	if ctx.Err() == context.DeadlineExceeded {
+		return res, &Error{
+			Code:      CodeTimeout,
+			Message:   fmt.Sprintf("command timed out after %s: %s %s", timeout, filepath.Base(bin), strings.Join(args, " ")),
+			Retryable: true,
+			Stderr:    clip(res.Stderr, stderrInError),
+		}
+	}
+	if ctx.Err() == context.Canceled {
+		return res, &Error{
+			Code:    CodeCancelled,
+			Message: fmt.Sprintf("command cancelled: %s %s", filepath.Base(bin), strings.Join(args, " ")),
+			Stderr:  clip(res.Stderr, stderrInError),
+		}
+	}
+	if runErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			return res, &Error{
+				Code:    CodeGitError,
+				Message: fmt.Sprintf("%s %s failed: %s", filepath.Base(bin), strings.Join(args, " "), exitErr.ProcessState),
+				Stderr:  clip(res.Stderr, stderrInError),
+			}
+		}
+		return res, &Error{
+			Code:    CodeGitError,
+			Message: fmt.Sprintf("run %s: %v", filepath.Base(bin), runErr),
+			Stderr:  clip(res.Stderr, stderrInError),
+		}
+	}
+	return res, nil
+}
+
+// clip truncates s to at most n bytes on a UTF-8 boundary.
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	s = s[:n]
+	for len(s) > 0 && !utf8.ValidString(s) {
+		s = s[:len(s)-1]
+	}
+	return s + "..."
+}
+
+// urlUserinfo matches a URL through the last "@" before the first path
+// segment, so the entire userinfo (user:password@) is consumed even when the
+// password itself contains "@" characters. The scheme group is preserved in
+// the replacement; everything up to the host is redacted.
+var urlUserinfo = regexp.MustCompile(`(?i)(https?://|ssh://|git://)[^/\s]*@`)
+
+// RedactURLs strips userinfo (user:password@) from URLs in s. Origin URLs are
+// operator-configured and may embed credentials; git echoes them in error
+// messages, which must never reach clients or the audit log.
+func RedactURLs(s string) string {
+	return urlUserinfo.ReplaceAllString(s, `${1}<redacted>@`)
+}

@@ -1,0 +1,388 @@
+package gitx
+
+import (
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// requireGit skips the test when no git binary is available.
+func requireGit(t *testing.T) string {
+	t.Helper()
+	path, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not available on PATH")
+	}
+	return path
+}
+
+// newTestExecutor builds an Executor against the real git with a temp HOME.
+// Gated to pre-release CI / full local runs via -short.
+func newTestExecutor(t *testing.T) *Executor {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping real-git integration test in -short mode (runs in pre-release CI)")
+	}
+	gitPath := requireGit(t)
+	ex, err := New(Options{HomeDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if ex.gitPath != gitPath {
+		// LookPath and New may resolve differently (e.g. shims); only warn.
+		t.Logf("resolved git %q, LookPath gave %q", ex.gitPath, gitPath)
+	}
+	return ex
+}
+
+// initRepo creates a real git repo with one commit and local identity config.
+func initRepo(t *testing.T, dir string) {
+	t.Helper()
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	run("init", "-b", "main")
+	run("config", "user.name", "Repo User")
+	run("config", "user.email", "repo@example.com")
+	if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "file.txt")
+	run("commit", "-m", "initial")
+}
+
+func TestNewMissingConfiguredBinary(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "no-such-git")
+	_, err := New(Options{GitPath: missing, HomeDir: t.TempDir()})
+	var gerr *Error
+	if !errors.As(err, &gerr) {
+		t.Fatalf("error = %v, want *Error", err)
+	}
+	if gerr.Code != CodeBinaryNotFound {
+		t.Errorf("code = %q, want %q", gerr.Code, CodeBinaryNotFound)
+	}
+	if !strings.Contains(gerr.Message, "no-such-git") {
+		t.Errorf("message %q should name the missing path", gerr.Message)
+	}
+}
+
+func TestNewResolvesConfiguredBinary(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real-git integration test in -short mode (runs in pre-release CI)")
+	}
+	gitPath := requireGit(t)
+	ex, err := New(Options{GitPath: gitPath, HomeDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("New with valid configured path: %v", err)
+	}
+	if ex.gitPath == "" {
+		t.Error("gitPath empty")
+	}
+}
+
+func TestNewResolvesExeSuffixOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("windows-only behavior")
+	}
+	dir := t.TempDir()
+	// A dummy file is enough: New only stats the configured path.
+	fake := filepath.Join(dir, "fakegit.exe")
+	if err := os.WriteFile(fake, []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ex, err := New(Options{GitPath: filepath.Join(dir, "fakegit"), HomeDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("New should resolve fakegit.exe from fakegit: %v", err)
+	}
+	if !strings.HasSuffix(ex.gitPath, "fakegit.exe") {
+		t.Errorf("gitPath = %q, want suffix fakegit.exe", ex.gitPath)
+	}
+}
+
+func TestEnvWhitelist(t *testing.T) {
+	t.Setenv("GIT_BROKER_SENTINEL", "super-secret-value")
+	home := t.TempDir()
+	ex, err := New(Options{HomeDir: home})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	joined := strings.Join(ex.env, "\n")
+	if strings.Contains(joined, "super-secret-value") || strings.Contains(joined, "GIT_BROKER_SENTINEL") {
+		t.Errorf("env leaks parent environment:\n%s", joined)
+	}
+	for _, want := range []string{
+		"PATH=",
+		"HOME=" + home,
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0",
+		"GIT_ASKPASS=",
+		"SSH_ASKPASS=",
+		"GIT_SSH_COMMAND=ssh -oBatchMode=yes",
+		"GIT_LITERAL_PATHSPECS=1",
+		"LC_ALL=C",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("env missing %q:\n%s", want, joined)
+		}
+	}
+	// The askpass helper must exist and be a no-op that fails closed.
+	askpass := filepath.Join(home, "askpass")
+	if _, err := os.Stat(askpass); err != nil {
+		t.Errorf("askpass helper not written: %v", err)
+	}
+}
+
+func TestEnvIsolationIntegration(t *testing.T) {
+	ex := newTestExecutor(t)
+	dir := t.TempDir()
+	initRepo(t, dir)
+
+	// A parent-environment git identity must not leak into the child.
+	t.Setenv("GIT_AUTHOR_NAME", "Sentinel Author")
+	t.Setenv("GIT_AUTHOR_EMAIL", "sentinel@evil.example")
+
+	res, err := ex.Git(context.Background(), dir, "var", "GIT_AUTHOR_IDENT")
+	if err != nil {
+		t.Fatalf("git var: %v", err)
+	}
+	if strings.Contains(res.Stdout, "Sentinel") {
+		t.Errorf("parent GIT_AUTHOR_NAME leaked into child env: %q", res.Stdout)
+	}
+	if !strings.Contains(res.Stdout, "Repo User") {
+		t.Errorf("expected repo-config identity, got %q", res.Stdout)
+	}
+}
+
+func TestGitErrorStructured(t *testing.T) {
+	ex := newTestExecutor(t)
+	dir := t.TempDir()
+	initRepo(t, dir)
+
+	_, err := ex.Git(context.Background(), dir, "rev-parse", "--verify", "refs/heads/nonexistent")
+	var gerr *Error
+	if !errors.As(err, &gerr) {
+		t.Fatalf("error = %v, want *Error", err)
+	}
+	if gerr.Code != CodeGitError {
+		t.Errorf("code = %q, want %q", gerr.Code, CodeGitError)
+	}
+	if gerr.Retryable {
+		t.Error("git_error should not be retryable")
+	}
+	if gerr.Stderr == "" {
+		t.Error("stderr should be captured in the error")
+	}
+}
+
+// TestHelperProcess is re-executed as a child process by TestTimeoutKill,
+// TestCancelled, and TestTimeoutKillsProcessTree; it sleeps until killed.
+// Mode "parent" additionally spawns a "grandchild" sleeper and records its
+// PID in GO_HELPER_PID_FILE so the test can verify the tree kill reached it.
+func TestHelperProcess(t *testing.T) {
+	switch os.Getenv("GO_WANT_HELPER_PROCESS") {
+	case "":
+		return
+	case "1", "grandchild":
+		time.Sleep(time.Hour)
+		os.Exit(0)
+	case "parent":
+		exe, err := os.Executable()
+		if err != nil {
+			os.Exit(2)
+		}
+		cmd := exec.Command(exe, "-test.run=TestHelperProcess")
+		cmd.Env = append(os.Environ(), "GO_WANT_HELPER_PROCESS=grandchild")
+		if err := cmd.Start(); err != nil {
+			os.Exit(2)
+		}
+		if f := os.Getenv("GO_HELPER_PID_FILE"); f != "" {
+			_ = os.WriteFile(f, []byte(strconv.Itoa(cmd.Process.Pid)), 0o644)
+		}
+		time.Sleep(time.Hour)
+		os.Exit(0)
+	}
+}
+
+// helperExecutor returns an Executor whose "binary" is the test binary
+// itself, running TestHelperProcess.
+func helperExecutor(t *testing.T) *Executor {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &Executor{
+		gitPath: exe,
+		env:     append(os.Environ(), "GO_WANT_HELPER_PROCESS=1"),
+		Timeout: 5 * time.Second,
+	}
+}
+
+func TestTimeoutKill(t *testing.T) {
+	ex := helperExecutor(t)
+	start := time.Now()
+	_, err := ex.GitTimeout(context.Background(), t.TempDir(), 300*time.Millisecond,
+		"-test.run=TestHelperProcess")
+	elapsed := time.Since(start)
+
+	var gerr *Error
+	if !errors.As(err, &gerr) {
+		t.Fatalf("error = %v, want *Error", err)
+	}
+	if gerr.Code != CodeTimeout {
+		t.Errorf("code = %q, want %q", gerr.Code, CodeTimeout)
+	}
+	if !gerr.Retryable {
+		t.Error("timeout should be retryable")
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("command was not killed promptly: took %s", elapsed)
+	}
+}
+
+func TestExpiredContextIsTimeout(t *testing.T) {
+	ex := newTestExecutor(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
+	defer cancel()
+	time.Sleep(10 * time.Millisecond) // let the deadline pass
+	_, err := ex.Git(ctx, t.TempDir(), "version")
+	var gerr *Error
+	if !errors.As(err, &gerr) {
+		t.Fatalf("error = %v, want *Error", err)
+	}
+	if gerr.Code != CodeTimeout {
+		t.Errorf("code = %q, want %q", gerr.Code, CodeTimeout)
+	}
+}
+
+func TestCancelledContext(t *testing.T) {
+	ex := helperExecutor(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		cancel()
+	}()
+	_, err := ex.GitTimeout(ctx, t.TempDir(), 30*time.Second, "-test.run=TestHelperProcess")
+	var gerr *Error
+	if !errors.As(err, &gerr) {
+		t.Fatalf("error = %v, want *Error", err)
+	}
+	if gerr.Code != CodeCancelled {
+		t.Errorf("code = %q, want %q", gerr.Code, CodeCancelled)
+	}
+}
+
+// TestTimeoutKillsProcessTree verifies that a timeout kills not just the
+// direct child but its whole tree: the helper spawns a grandchild sleeper,
+// and the grandchild must be gone after the timeout.
+func TestTimeoutKillsProcessTree(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidFile := filepath.Join(t.TempDir(), "grandchild.pid")
+	ex := &Executor{
+		gitPath: exe,
+		env: append(os.Environ(),
+			"GO_WANT_HELPER_PROCESS=parent",
+			"GO_HELPER_PID_FILE="+pidFile),
+		Timeout: 5 * time.Second,
+	}
+	_, err = ex.GitTimeout(context.Background(), t.TempDir(), 500*time.Millisecond,
+		"-test.run=TestHelperProcess")
+	var gerr *Error
+	if !errors.As(err, &gerr) {
+		t.Fatalf("error = %v, want *Error", err)
+	}
+	if gerr.Code != CodeTimeout {
+		t.Fatalf("code = %q, want %q", gerr.Code, CodeTimeout)
+	}
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("grandchild PID file not written: %v", err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatalf("bad grandchild PID %q: %v", data, err)
+	}
+	// The kill is asynchronous; poll briefly for the grandchild to disappear.
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if !processAlive(pid) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Errorf("grandchild process %d survived the timeout kill", pid)
+}
+
+func TestArgvLiteralNoShell(t *testing.T) {
+	ex := newTestExecutor(t)
+	dir := t.TempDir()
+	initRepo(t, dir)
+	canary := filepath.Join(dir, "pwned")
+
+	// Metacharacters must be treated literally: no shell runs, so the
+	// canary must never be created and the arg must appear verbatim in
+	// git's error.
+	arg := "; touch " + canary
+	_, err := ex.Git(context.Background(), dir, "rev-parse", "--verify", arg)
+	if err == nil {
+		t.Fatal("expected git to reject the bogus ref")
+	}
+	if _, statErr := os.Stat(canary); statErr == nil {
+		t.Error("canary file created: argument was interpreted by a shell")
+	}
+	var gerr *Error
+	if !errors.As(err, &gerr) {
+		t.Fatalf("error = %v, want *Error", err)
+	}
+	if !strings.Contains(gerr.Message, arg) && !strings.Contains(gerr.Stderr, arg) {
+		t.Errorf("literal arg missing from error: msg=%q stderr=%q", gerr.Message, gerr.Stderr)
+	}
+
+	// An argument with spaces must stay a single argv element.
+	_, err = ex.Git(context.Background(), dir, "rev-parse", "--verify", "my ref with spaces")
+	if err == nil {
+		t.Fatal("expected git to reject the bogus ref")
+	}
+	if !strings.Contains(err.Error(), "my ref with spaces") {
+		t.Errorf("spaced arg not treated as one literal argument: %v", err)
+	}
+}
+
+func TestRedactURLs(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"fatal: unable to access 'https://user:secret@github.com/org/app.git/'", "fatal: unable to access 'https://<redacted>@github.com/org/app.git/'"},
+		{"https://token@gitlab.com/x.git", "https://<redacted>@gitlab.com/x.git"},
+		{"ssh://git@github.com/org/app.git", "ssh://<redacted>@github.com/org/app.git"},
+		{"no credentials here", "no credentials here"},
+		{"https://github.com/org/app.git", "https://github.com/org/app.git"},
+		// Passwords containing "@" must be fully consumed, not partially leaked.
+		{"https://user:p@ssw0rd@github.com/org/app.git", "https://<redacted>@github.com/org/app.git"},
+		{"https://user:p@a@ss@github.com/x.git", "https://<redacted>@github.com/x.git"},
+		// An "@" in the path (after the first "/") is not userinfo.
+		{"https://github.com/org/app.git@branch", "https://github.com/org/app.git@branch"},
+		// Scheme matching is case-insensitive; the original text is preserved.
+		{"HTTPS://user:secret@github.com/x.git", "HTTPS://<redacted>@github.com/x.git"},
+		// Multiple URLs on one line are each redacted independently.
+		{"see https://a:b@c/x and https://d:e@f/y", "see https://<redacted>@c/x and https://<redacted>@f/y"},
+	}
+	for _, c := range cases {
+		if got := RedactURLs(c.in); got != c.want {
+			t.Errorf("RedactURLs(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
