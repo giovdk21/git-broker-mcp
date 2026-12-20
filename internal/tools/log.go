@@ -14,17 +14,15 @@ import (
 type LogInput struct {
 	repoInput
 	Ref    string `json:"ref,omitempty" jsonschema:"Branch, tag, HEAD, or sha to start from (default HEAD); optional ~N/^N suffix"`
-	Limit  int    `json:"limit,omitempty" jsonschema:"Max commits to return (default 20, max 100)"`
+	Limit  int    `json:"limit,omitempty" jsonschema:"Max commits to return (default 20, hard cap 100)"`
 	Offset int    `json:"offset,omitempty" jsonschema:"Commits to skip for pagination (default 0)"`
 }
 
-// CommitInfo is one commit in a log result.
+// CommitInfo is one commit in a log result: oneline format, sha +
+// subject only — no author, date, or body (compact by design).
 type CommitInfo struct {
-	SHA         string `json:"sha" jsonschema:"Full commit sha"`
-	AuthorName  string `json:"author_name" jsonschema:"Author name"`
-	AuthorEmail string `json:"author_email" jsonschema:"Author email"`
-	Date        string `json:"date" jsonschema:"Author date, strict ISO 8601"`
-	Subject     string `json:"subject" jsonschema:"Commit subject line"`
+	SHA     string `json:"sha" jsonschema:"Full commit sha"`
+	Subject string `json:"subject" jsonschema:"Commit subject line"`
 }
 
 // LogOutput is the result of the log tool.
@@ -36,11 +34,11 @@ type LogOutput struct {
 
 const (
 	defaultLogLimit = 20
-	maxLogLimit     = 100
+	maxLogLimit     = 100 // hard cap on entries per call
 )
 
-// log runs git log with a NUL-safe custom format and limit/offset pagination.
-// It fetches limit+1 commits to compute has_more.
+// logTool runs git log with a NUL-safe oneline format and limit/offset
+// pagination. It fetches limit+1 commits to compute has_more.
 func logTool(d *Deps, tokenID string) mcp.ToolHandlerFor[LogInput, LogOutput] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in LogInput) (*mcp.CallToolResult, LogOutput, error) {
 		var out LogOutput
@@ -74,7 +72,7 @@ func logTool(d *Deps, tokenID string) mcp.ToolHandlerFor[LogInput, LogOutput] {
 		// and ident lines, and %s joins subject lines with spaces. Control
 		// bytes like \x1e/\x1f CAN appear in subjects, so they must never
 		// be used as separators (they would allow forged commit records).
-		format := "%H%x00%an%x00%ae%x00%aI%x00%s%x00"
+		format := "%H%x00%s%x00"
 		res, err := d.git(ctx, repo,
 			"log",
 			"--max-count="+strconv.Itoa(limit+1),
@@ -94,28 +92,25 @@ func logTool(d *Deps, tokenID string) mcp.ToolHandlerFor[LogInput, LogOutput] {
 	}
 }
 
-// parseLogPage parses the NUL-separated log format into commits and reports
-// whether more commits exist beyond limit. Records are separated by git's
-// inter-commit newline, which lands as a prefix on the next record's first
-// field; it is trimmed there. Pure function: unit-tested against recorded
-// fixtures without git.
+// parseLogPage parses the NUL-separated oneline log format into commits and
+// reports whether more commits exist beyond limit. Records are separated by
+// git's inter-commit newline, which lands as a prefix on the next record's
+// first field; it is trimmed there. Pure function: unit-tested against
+// recorded fixtures without git.
 func parseLogPage(data string, limit int) ([]CommitInfo, bool) {
-	const fieldsPerRecord = 5
+	const fieldsPerRecord = 2
 	var commits []CommitInfo
 	tokens := strings.Split(data, "\x00")
 	for i := 0; i+fieldsPerRecord <= len(tokens); i += fieldsPerRecord {
 		rec := tokens[i : i+fieldsPerRecord]
 		// The inter-record "\n" (possibly "\r\n") prefixes the next SHA.
 		rec[0] = strings.TrimLeft(rec[0], "\r\n")
-		if rec[0] == "" && rec[1] == "" && rec[2] == "" && rec[3] == "" && rec[4] == "" {
+		if rec[0] == "" && rec[1] == "" {
 			continue
 		}
 		commits = append(commits, CommitInfo{
-			SHA:         rec[0],
-			AuthorName:  rec[1],
-			AuthorEmail: rec[2],
-			Date:        rec[3],
-			Subject:     rec[4],
+			SHA:     rec[0],
+			Subject: rec[1],
 		})
 	}
 	if len(commits) > limit {

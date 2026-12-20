@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 )
 
-// Structured error codes used across the read tools (executor codes live in
+// Structured error codes used across the tools (executor codes live in
 // internal/gitx). Every tool failure is a *gitx.Error so clients see a stable
 // code, a message, and a retryable flag.
 const (
@@ -20,6 +21,11 @@ const (
 	CodeNotFound     = "not_found"
 	CodeInvalidArg   = "invalid_argument"
 	CodeAuthzDenied  = "authz_denied"
+	// Write-tier error codes:
+	CodeDiverged   = "diverged"    // base_sha no longer matches host HEAD
+	CodeHostDirty  = "host_dirty"  // write refused: host worktree has changes
+	CodePushDenied = "push_denied" // branch push rules rejected the push
+	CodeTooLarge   = "too_large"   // payload over a size cap
 )
 
 // repoInput is embedded by every tool input that targets one repo.
@@ -104,10 +110,24 @@ func (d *Deps) git(ctx context.Context, repo repos.Repo, args ...string) (gitx.R
 
 // gitTimeout is git with an explicit timeout.
 func (d *Deps) gitTimeout(ctx context.Context, repo repos.Repo, timeout time.Duration, args ...string) (gitx.Result, error) {
+	return d.runGit(ctx, repo, timeout, nil, args...)
+}
+
+// gitStdin runs a git command with input fed to stdin (git apply,
+// git update-ref --stdin). The input must be broker-validated content.
+func (d *Deps) gitStdin(ctx context.Context, repo repos.Repo, input []byte, args ...string) (gitx.Result, error) {
+	return d.runGit(ctx, repo, d.Git.Timeout, input, args...)
+}
+
+// gitCaptureLimit runs a git command capturing at most limit bytes of
+// stdout (Truncated reports overflow). Use when the output size is unknown
+// but bounded by the caller's own cap, so a huge output never buffers
+// fully in memory.
+func (d *Deps) gitCaptureLimit(ctx context.Context, repo repos.Repo, limit int64, args ...string) (gitx.Result, error) {
 	if d.Git == nil {
 		return gitx.Result{}, &gitx.Error{Code: gitx.CodeGitError, Message: "git executor is not configured"}
 	}
-	res, err := d.Git.GitTimeout(ctx, repo.Path, timeout, args...)
+	res, err := d.Git.GitCaptureLimit(ctx, repo.Path, d.Git.Timeout, limit, args...)
 	res.Stderr = gitx.RedactURLs(res.Stderr)
 	if err != nil {
 		var gerr *gitx.Error
@@ -120,6 +140,46 @@ func (d *Deps) gitTimeout(ctx context.Context, repo repos.Repo, timeout time.Dur
 	return res, err
 }
 
+// runGit is the shared git invocation path: nil executor check, execution,
+// and URL redaction of anything that reaches clients or the audit log.
+func (d *Deps) runGit(ctx context.Context, repo repos.Repo, timeout time.Duration, stdin []byte, args ...string) (gitx.Result, error) {
+	if d.Git == nil {
+		return gitx.Result{}, &gitx.Error{Code: gitx.CodeGitError, Message: "git executor is not configured"}
+	}
+	var res gitx.Result
+	var err error
+	if stdin != nil {
+		res, err = d.Git.GitStdinTimeout(ctx, repo.Path, timeout, stdin, args...)
+	} else {
+		res, err = d.Git.GitTimeout(ctx, repo.Path, timeout, args...)
+	}
+	res.Stderr = gitx.RedactURLs(res.Stderr)
+	if err != nil {
+		var gerr *gitx.Error
+		if errors.As(err, &gerr) {
+			cpy := *gerr
+			cpy.Stderr = gitx.RedactURLs(gerr.Stderr)
+			err = &cpy
+		}
+	}
+	return res, err
+}
+
+// disarmArgs prepends the -c options that keep broker-driven mutations from
+// executing anything operator- or clone-side: hooks (core.hooksPath points at
+// an empty broker-owned directory) and fsmonitor. Append the subcommand and
+// its arguments after these.
+func (d *Deps) disarmArgs(args ...string) []string {
+	if d.Git == nil || d.Git.NoHooksDir == "" {
+		return args
+	}
+	out := []string{
+		"-c", "core.hooksPath=" + d.Git.NoHooksDir,
+		"-c", "core.fsmonitor=false",
+	}
+	return append(out, args...)
+}
+
 // lock acquires the per-repo mutex; a nil Locker (incomplete Deps, e.g. old
 // fixtures) degrades to a no-op instead of panicking.
 func (d *Deps) lock(repoID string) func() {
@@ -127,4 +187,152 @@ func (d *Deps) lock(repoID string) func() {
 		return func() {}
 	}
 	return d.Locks.Lock(repoID)
+}
+
+// hexSHAPattern matches a full commit sha (sha1 or sha256 repos).
+var hexSHAPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$`)
+
+// validateHexSHA checks a client-supplied commit sha.
+func validateHexSHA(sha, what string) error {
+	if !hexSHAPattern.MatchString(sha) {
+		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("%s must be a full hex commit sha (40 or 64 characters), got %q", what, sha)}
+	}
+	return nil
+}
+
+// requireClean refuses a write operation when the host worktree has any
+// modified, staged, or untracked paths. Write tools require a clean tree so
+// that checkouts are safe and rollbacks restore the exact prior state.
+func (d *Deps) requireClean(ctx context.Context, repo repos.Repo) error {
+	res, err := d.git(ctx, repo, "status", "--porcelain")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(res.Stdout) != "" {
+		return &gitx.Error{
+			Code:    CodeHostDirty,
+			Message: "host working tree is not clean; write operations are refused until the host tree is clean",
+		}
+	}
+	return nil
+}
+
+// checkBranchName validates a client-supplied branch name with git's own
+// validator (git check-ref-format --branch), plus broker-specific rules:
+// no leading dash (option injection before git even sees it) and no
+// sha-looking names (ambiguous with commit shas in rev-parse).
+func (d *Deps) checkBranchName(ctx context.Context, repo repos.Repo, name string) error {
+	if name == "" {
+		return &gitx.Error{Code: CodeInvalidArg, Message: "branch must not be empty"}
+	}
+	if len(name) > 200 {
+		return &gitx.Error{Code: CodeInvalidArg, Message: "branch name is too long (max 200 characters)"}
+	}
+	if strings.HasPrefix(name, "-") {
+		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid branch name %q: must not start with '-'", name)}
+	}
+	if hexSHAPattern.MatchString(name) {
+		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid branch name %q: looks like a commit sha", name)}
+	}
+	if _, err := d.git(ctx, repo, "check-ref-format", "--branch", name); err != nil {
+		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid branch name %q", name)}
+	}
+	return nil
+}
+
+// currentBranch returns the short name of the checked-out branch, or ""
+// when HEAD is detached or unborn-detached.
+func (d *Deps) currentBranch(ctx context.Context, repo repos.Repo) string {
+	res, err := d.git(ctx, repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		return ""
+	}
+	return trimLine(res.Stdout)
+}
+
+// resolveBranch returns the commit sha of refs/heads/branch, or a not_found
+// error when the branch does not exist on the host. Infrastructure failures
+// (timeouts, cancellation) are propagated as-is so callers can distinguish
+// "branch absent" from "could not check".
+func (d *Deps) resolveBranch(ctx context.Context, repo repos.Repo, branch string) (string, error) {
+	res, err := d.git(ctx, repo, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}")
+	if err != nil {
+		var gerr *gitx.Error
+		if errors.As(err, &gerr) && (gerr.Code == gitx.CodeTimeout || gerr.Code == gitx.CodeCancelled) {
+			return "", err
+		}
+		return "", &gitx.Error{
+			Code:    CodeNotFound,
+			Message: fmt.Sprintf("branch %q does not exist on the host", branch),
+			Stderr:  res.Stderr,
+		}
+	}
+	return trimLine(res.Stdout), nil
+}
+
+// treeSHAOf returns the tree sha of a commit-ish (already validated ref or
+// sha). Fully qualified refs are used by callers so branch names can never
+// be confused with shas.
+func (d *Deps) treeSHAOf(ctx context.Context, repo repos.Repo, commitish string) (string, error) {
+	res, err := d.git(ctx, repo, "rev-parse", "--verify", commitish+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	return trimLine(res.Stdout), nil
+}
+
+// checkIgnoredOverwrite refuses a checkout that would silently overwrite
+// ignored files. git itself protects untracked non-ignored files, but files
+// matched by .gitignore are overwritten without warning when a checkout
+// brings a tracked file to the same path. The guard intersects the ignored
+// paths present in the worktree with the paths that differ between HEAD and
+// the checkout target. targetRev must be an already-validated ref or sha.
+func (d *Deps) checkIgnoredOverwrite(ctx context.Context, repo repos.Repo, targetRev string) error {
+	dres, err := d.git(ctx, repo, "diff", "--name-only", "-z", "HEAD", targetRev, "--")
+	if err != nil {
+		// Unborn HEAD (empty repo): no tracked files exist yet, so a
+		// checkout cannot overwrite anything.
+		return nil
+	}
+	changing := make(map[string]bool)
+	for _, p := range strings.Split(dres.Stdout, "\x00") {
+		if p != "" {
+			changing[p] = true
+		}
+	}
+	if len(changing) == 0 {
+		return nil
+	}
+	sres, err := d.git(ctx, repo, "status", "--porcelain", "-z", "--ignored")
+	if err != nil {
+		return err
+	}
+	var hits []string
+	for _, rec := range strings.Split(sres.Stdout, "\x00") {
+		if !strings.HasPrefix(rec, "!! ") {
+			continue
+		}
+		p := rec[len("!! "):]
+		if changing[p] {
+			hits = append(hits, p)
+			continue
+		}
+		// Ignored directories are listed with a trailing slash.
+		if strings.HasSuffix(p, "/") {
+			for c := range changing {
+				if strings.HasPrefix(c, p) {
+					hits = append(hits, c)
+					break
+				}
+			}
+		}
+	}
+	if len(hits) > 0 {
+		sort.Strings(hits)
+		return &gitx.Error{
+			Code:    CodeHostDirty,
+			Message: fmt.Sprintf("checkout would overwrite %d ignored file(s) (e.g. %q); move or remove them first", len(hits), hits[0]),
+		}
+	}
+	return nil
 }
