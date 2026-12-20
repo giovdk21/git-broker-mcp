@@ -1,6 +1,6 @@
 // Package acl implements the per-token permission tiers (read < read+write <
-// read+write+merge) and the branch push-rule engine. Push-rule enforcement is
-// wired into the write tools in phase 3; the engine itself is complete here.
+// read+write+merge) and the branch push-rule engine. Push-rule enforcement
+// happens in the push tool (internal/tools); the engine itself lives here.
 package acl
 
 import (
@@ -208,7 +208,7 @@ func (a *ACL) Authorize(tokenID, repoID string, required Tier) bool {
 }
 
 // CheckPush validates a push of branch by tokenID against the token's push
-// rules. Full enforcement in the push tool lands in phase 3.
+// rules. Enforcement happens in the push tool (internal/tools).
 func (a *ACL) CheckPush(tokenID, branch string, force bool) error {
 	t, ok := a.tokens[tokenID]
 	if !ok {

@@ -1,5 +1,5 @@
 // Package audit writes the append-only JSONL audit log. Every tool call and
-// (from phase 5) every config change records one line: timestamp, token ID,
+// every config change records one line: timestamp, token ID,
 // target repo, tool, status, host author identity, and relevant parameters.
 // Write failures are logged to stderr and never interrupt the caller.
 package audit

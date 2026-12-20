@@ -8,7 +8,6 @@
 // operations touching one repo, and Error — the broker-wide structured error
 // type (code, message, retryable flag) used by every tool.
 //
-// Built out in phase 2; phase 1 executed no subprocesses. Later phases
-// (write tools, forge CLIs) extend the env whitelist deliberately — never by
-// inheriting the server's full environment.
+// The env whitelist grows only by deliberate, reviewed additions (write
+// tools, forge CLIs) — never by inheriting the server's full environment.
 package gitx
