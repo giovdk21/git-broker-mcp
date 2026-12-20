@@ -6,8 +6,9 @@
 //     treated literally.
 //   - Isolated environment: a whitelist (PATH, broker-owned HOME, non-
 //     interactive git settings, LC_ALL=C), never the server's full
-//     environment. Later phases extend the whitelist deliberately (e.g. a
-//     GH_CONFIG_DIR for gh auth) — never by inheriting everything.
+//     environment. The whitelist grows only by deliberate, reviewed
+//     additions (e.g. a GH_CONFIG_DIR for gh auth) — never by inheriting
+//     everything.
 //   - Non-interactive: GIT_TERMINAL_PROMPT=0, askpass helpers pointed at a
 //     no-op script that exits 1 (fail closed), ssh BatchMode via
 //     GIT_SSH_COMMAND.
@@ -16,8 +17,10 @@
 //   - Context timeout on every command; on timeout or cancellation the whole
 //     process tree is killed (git spawns ssh, helpers, hooks), and a non-zero
 //     exit becomes a structured *Error.
-//   - Command environments are never logged (they may hold credentials in
-//     later phases).
+//   - stdin is the null device by default (git must never read it); the
+//     explicit GitStdin/GitStdinTimeout methods feed broker-controlled input
+//     (validated patches, update-ref transactions) to commands that need it.
+//   - Command environments are never logged (they may hold credentials).
 //
 // Error is also the broker-wide structured error type: tools use it for
 // repo_not_found, invalid_argument, throttled, etc., so every tool failure
@@ -78,9 +81,10 @@ type Result struct {
 }
 
 const (
-	// maxCapture caps captured stdout per command (diff protection; tools
-	// apply their own smaller caps on top).
-	maxCapture = 64 << 20
+	// MaxCaptureBytes caps captured stdout per command (diff protection;
+	// tools apply their own smaller caps on top). Exported so callers can
+	// reason about truncation.
+	MaxCaptureBytes = 64 << 20
 	// maxStderr caps captured stderr kept in memory and in errors.
 	maxStderr = 64 << 10
 	// stderrInError caps the stderr fragment embedded in an Error.
@@ -126,6 +130,12 @@ type Executor struct {
 	Timeout      time.Duration
 	FetchTimeout time.Duration
 
+	// NoHooksDir is an empty directory created under the broker HOME.
+	// Mutating commands pass -c core.hooksPath=<NoHooksDir> so that hooks
+	// from the operator's gitconfig or the clone's .git/hooks never run
+	// inside broker-driven operations.
+	NoHooksDir string
+
 	// stdin is nil in production (children get the null device — git must
 	// never read stdin). Tests set it to exercise timeout kills.
 	stdin io.Reader
@@ -161,6 +171,12 @@ func New(opts Options) (*Executor, error) {
 			return nil, fmt.Errorf("gitx: chmod askpass helper: %w", err)
 		}
 	}
+	// Empty hooks directory: mutating commands point core.hooksPath here so
+	// no hook from the operator's gitconfig or the clone ever executes.
+	noHooks := filepath.Join(home, "no-hooks")
+	if err := os.MkdirAll(noHooks, 0o700); err != nil {
+		return nil, fmt.Errorf("gitx: create no-hooks dir: %w", err)
+	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second
@@ -174,6 +190,7 @@ func New(opts Options) (*Executor, error) {
 		env:          buildEnv(home, askpass),
 		Timeout:      timeout,
 		FetchTimeout: fetchTimeout,
+		NoHooksDir:   noHooks,
 	}, nil
 }
 
@@ -243,14 +260,39 @@ func (e *Executor) Git(ctx context.Context, dir string, args ...string) (Result,
 
 // GitTimeout runs a git command in dir with an explicit timeout.
 func (e *Executor) GitTimeout(ctx context.Context, dir string, timeout time.Duration, args ...string) (Result, error) {
-	return e.run(ctx, dir, timeout, e.gitPath, args...)
+	return e.run(ctx, dir, timeout, e.gitPath, e.stdin, MaxCaptureBytes, args...)
+}
+
+// GitCaptureLimit runs a git command in dir capturing at most limit bytes
+// of stdout; Result.Truncated reports overflow. Use for commands whose
+// output size is unknown but bounded by the caller's own cap (e.g. reading
+// a blob for metadata only), so a huge output never buffers fully in
+// memory.
+func (e *Executor) GitCaptureLimit(ctx context.Context, dir string, timeout time.Duration, limit int64, args ...string) (Result, error) {
+	if limit <= 0 || limit > MaxCaptureBytes {
+		limit = MaxCaptureBytes
+	}
+	return e.run(ctx, dir, timeout, e.gitPath, e.stdin, limit, args...)
+}
+
+// GitStdin runs a git command in dir with input fed to its stdin. Only for
+// commands that require stdin (git apply, git update-ref --stdin); the input
+// is always broker-controlled content that has been validated first, never
+// raw client data passed through unchecked.
+func (e *Executor) GitStdin(ctx context.Context, dir string, input []byte, args ...string) (Result, error) {
+	return e.GitStdinTimeout(ctx, dir, e.Timeout, input, args...)
+}
+
+// GitStdinTimeout is GitStdin with an explicit timeout.
+func (e *Executor) GitStdinTimeout(ctx context.Context, dir string, timeout time.Duration, input []byte, args ...string) (Result, error) {
+	return e.run(ctx, dir, timeout, e.gitPath, bytes.NewReader(input), MaxCaptureBytes, args...)
 }
 
 // run executes one command with the isolated environment and a timeout.
 // Cancellation kills the whole process tree (see kill_unix.go /
 // kill_windows.go), not just the direct child: git spawns ssh, remote
 // helpers, and hooks that would otherwise survive a timeout.
-func (e *Executor) run(ctx context.Context, dir string, timeout time.Duration, bin string, args ...string) (Result, error) {
+func (e *Executor) run(ctx context.Context, dir string, timeout time.Duration, bin string, stdin io.Reader, captureLimit int64, args ...string) (Result, error) {
 	var res Result
 	if timeout <= 0 {
 		timeout = e.Timeout
@@ -261,8 +303,8 @@ func (e *Executor) run(ctx context.Context, dir string, timeout time.Duration, b
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
 	cmd.Env = e.env
-	cmd.Stdin = e.stdin // nil → null device: git never reads stdin
-	out := &capWriter{limit: maxCapture}
+	cmd.Stdin = stdin // nil → null device: git never reads stdin unless explicitly fed
+	out := &capWriter{limit: int(captureLimit)}
 	errBuf := &capWriter{limit: maxStderr}
 	cmd.Stdout = out
 	cmd.Stderr = errBuf
