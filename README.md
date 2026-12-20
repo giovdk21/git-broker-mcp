@@ -7,10 +7,17 @@ The broker runs on a hardened host and holds the credentials (`~/.ssh`,
 Streamable HTTP with a per-token bearer credential, and the broker exposes
 only the operator-placed clones on disk, filtered per token + ACL.
 
-**Status:** phases 1–2 implemented — token auth, repo discovery, `list_repos`,
-and the full read tier (`status`, `log`, `diff`, `show_file`, `list_branches`,
-`fetch`, `verify`) running through a hardened subprocess executor. Write and
-merge tools land in phases 3–4; the one-shot config UI in phase 5.
+**Status:** token auth, repo discovery, `list_repos`, the full read tier
+(`status`, `log`, `diff`, `show_file`, `list_branches`, `fetch`, `verify`),
+and the write tier (`apply_commits`, `push`, `pull`, `switch_branch`,
+`create_branch`) are implemented, all running through a hardened subprocess
+executor. Bulk data — patches, file contents, full diffs — never flows
+through tool calls in either direction: tools carry metadata only and hand
+out single-use, short-lived capability URLs on a companion data plane, so
+the model's context stays small (see
+[docs/client-harness.md](docs/client-harness.md) for the client contract and
+a reference harness). Not yet implemented: the one-shot config UI
+(`git-broker-mcp config`) and merge tools.
 
 ## Build
 
@@ -39,7 +46,7 @@ your user profile —
 Override with `--config-file <path>` if you keep it elsewhere — the flag only
 picks the path, it never creates the file. **If the config file does not
 exist yet**, create it by hand from the example below, or run
-`git-broker-mcp config` (the phase 5 one-shot browser editor, not yet
+`git-broker-mcp config` (the one-shot browser editor, not yet
 implemented): it edits this same default path and, on save, creates the
 file if it is missing or updates it if present. The config file is JSON. On
 POSIX it must be mode `0600` (the broker refuses to start otherwise:
@@ -65,6 +72,11 @@ Repo identity (`org/app`) and forge (github/gitlab/none) are derived from each
 clone's `origin` URL. Clients connect to `http://<host>:8765/mcp` with
 `Authorization: Bearer <secret>` and call `list_repos` to see their authorized
 repos. Every request is appended to the JSONL audit log.
+
+When clients reach the broker at a different address than `server.listen`
+(NAT, reverse proxy, wildcard listen), set `server.public_url` (e.g.
+`"http://192.168.56.1:8765"`): the single-use upload/download capability URLs
+handed to clients are built from it.
 
 An optional `git` section tunes the subprocess executor (all fields optional,
 defaults shown):

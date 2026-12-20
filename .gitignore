@@ -127,3 +127,7 @@ coverage/
 *.temp
 *.bak
 *.swp
+
+# --- Python (docs/reference-harness.py) ---
+__pycache__/
+*.pyc
