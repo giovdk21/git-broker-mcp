@@ -33,7 +33,7 @@ const MinSecretLength = 16
 //   - Linux:   ~/.config/git-broker-mcp/broker.json
 //
 // Both `serve` and the phase 5 `config` editor default to this path so the
-// operator never has to pass --config; the flag remains as an override.
+// operator never has to pass --config-file; the flag remains as an override.
 // A user-profile location also keeps the file out of reach of other users,
 // which matters because the 0600 mode-bit check is skipped on Windows.
 func DefaultPath() (string, error) {

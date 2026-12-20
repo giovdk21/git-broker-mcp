@@ -4,7 +4,7 @@
 //
 // Subcommands:
 //
-//	git-broker-mcp serve  --config broker.json   (default; long-running server)
+//	git-broker-mcp serve  --config-file broker.json   (default; long-running server)
 //	git-broker-mcp config                        (one-shot config UI, phase 5)
 package main
 
@@ -66,7 +66,7 @@ func runServe(args []string) int {
 	if err != nil {
 		defaultPath = "broker.json"
 	}
-	configPath := flags.String("config", defaultPath, "path to the JSON config file")
+	configPath := flags.String("config-file", defaultPath, "path to the JSON config file")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -75,7 +75,7 @@ func runServe(args []string) int {
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			fmt.Fprintf(os.Stderr, "git-broker-mcp: config file not found: %s\n", *configPath)
-			fmt.Fprintln(os.Stderr, "create it there, pass --config <path>, or run `git-broker-mcp config` (one-shot editor, landing in phase 5)")
+			fmt.Fprintln(os.Stderr, "create it there, pass --config-file <path>, or run `git-broker-mcp config` (one-shot editor, landing in phase 5)")
 			return 1
 		}
 		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)

@@ -56,7 +56,7 @@ func TestConfigStubPointsAtDefaultPath(t *testing.T) {
 func TestServeMissingConfig(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-config.json")
 	code, out := captureStderr(t, func() int {
-		return run([]string{"serve", "--config", missing})
+		return run([]string{"serve", "--config-file", missing})
 	})
 	if code != 1 {
 		t.Errorf("exit code = %d, want 1", code)
@@ -64,8 +64,8 @@ func TestServeMissingConfig(t *testing.T) {
 	if !strings.Contains(out, "config file not found") || !strings.Contains(out, missing) {
 		t.Errorf("stderr should name the missing file, got: %q", out)
 	}
-	if !strings.Contains(out, "--config") {
-		t.Errorf("stderr should suggest the --config override, got: %q", out)
+	if !strings.Contains(out, "--config-file") {
+		t.Errorf("stderr should suggest the --config-file override, got: %q", out)
 	}
 }
 
@@ -77,7 +77,7 @@ func TestServeBadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out := captureStderr(t, func() int {
-		return run([]string{"serve", "--config", path})
+		return run([]string{"serve", "--config-file", path})
 	})
 	if code != 1 {
 		t.Errorf("exit code = %d, want 1", code)

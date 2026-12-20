@@ -36,12 +36,15 @@ your user profile —
 | macOS | `~/Library/Application Support/git-broker-mcp/broker.json` |
 | Linux | `~/.config/git-broker-mcp/broker.json` |
 
-Override with `--config <path>` if you keep it elsewhere. (The phase 5
-`config` subcommand — a one-shot browser editor — will read and write this
-same default path.) The config file is JSON. On POSIX it must be mode `0600`
-(the broker refuses to start otherwise: `chmod 600 broker.json`). On Windows
-the user-profile location above keeps it out of other users' reach. Minimal
-example:
+Override with `--config-file <path>` if you keep it elsewhere — the flag only
+picks the path, it never creates the file. **If the config file does not
+exist yet**, create it by hand from the example below, or run
+`git-broker-mcp config` (the phase 5 one-shot browser editor, not yet
+implemented): it edits this same default path and, on save, creates the
+file if it is missing or updates it if present. The config file is JSON. On
+POSIX it must be mode `0600` (the broker refuses to start otherwise:
+`chmod 600 broker.json`). On Windows the user-profile location above keeps
+it out of other users' reach. Minimal example:
 
 ```json
 {
