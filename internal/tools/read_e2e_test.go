@@ -174,13 +174,16 @@ func TestReadToolsEndToEnd(t *testing.T) {
 		t.Errorf("log = %+v, want one 'initial' commit", log.Commits)
 	}
 
-	// show_file over MCP.
+	// show_file over MCP: compact metadata (no content inline).
 	sf, res := callReadTool[tools.ShowFileOutput](t, cs, "show_file", map[string]any{"repo": "org/app", "path": "file.txt"})
 	if res.IsError {
 		t.Fatalf("show_file returned error: %s", res.Content)
 	}
-	if sf.Content != "hello\n" || sf.Encoding != "utf-8" {
+	if sf.Size != int64(len("hello\n")) || sf.Lines != 1 || sf.Binary || sf.BlobSHA == "" {
 		t.Errorf("show_file = %+v", sf)
+	}
+	if sf.Download != nil {
+		t.Errorf("show_file returned a download URL without want_content")
 	}
 
 	// list_branches over MCP.

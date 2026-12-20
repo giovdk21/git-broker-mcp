@@ -3,8 +3,10 @@ package tools
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -233,8 +235,8 @@ func TestLogTool(t *testing.T) {
 	if !out.HasMore || out.NextOffset != 2 {
 		t.Errorf("has_more=%v next_offset=%d, want true/2", out.HasMore, out.NextOffset)
 	}
-	if out.Commits[0].SHA == "" || out.Commits[0].AuthorName != "Test User" || out.Commits[0].Date == "" {
-		t.Errorf("commit fields incomplete: %+v", out.Commits[0])
+	if out.Commits[0].SHA == "" {
+		t.Errorf("commit sha empty: %+v", out.Commits[0])
 	}
 
 	// Page 2.
@@ -288,7 +290,7 @@ func TestLogTool(t *testing.T) {
 		t.Errorf("control-char subject mangled: %q", out.Commits[0].Subject)
 	}
 	for _, c := range out.Commits {
-		if c.SHA == "FAKESHA" || c.AuthorName == "Forged Name" {
+		if c.SHA == "FAKESHA" {
 			t.Errorf("forged record injected from commit content: %+v", c)
 		}
 	}
@@ -302,27 +304,33 @@ func TestDiffTool(t *testing.T) {
 	writeFile(t, dir, "other.txt", "other\n")
 	commitAll(t, dir, "add other")
 	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
+	env := newDPEnv(t, d.Audit, "reader")
+	d.DataPlane = env.store
 
-	// Working tree vs HEAD.
+	// Working tree vs HEAD: compact numstat, no diff text.
 	writeFile(t, dir, "file.txt", "hello\nchanged\n")
 	out, err := callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("org/app"), BaseRef: "HEAD"})
 	if err != nil {
 		t.Fatalf("diff: %v", err)
 	}
-	if !strings.Contains(out.Diff, "+changed") {
-		t.Errorf("diff missing worktree change:\n%s", out.Diff)
+	if len(out.Files) != 1 || out.Files[0].Path != "file.txt" || out.Files[0].Status != "M" ||
+		out.Files[0].Added != 1 || out.Files[0].Deleted != 0 {
+		t.Errorf("files = %+v, want one M file.txt +1/-0", out.Files)
 	}
-	if out.Truncated {
-		t.Error("small diff reported truncated")
+	if out.Totals.Files != 1 || out.Totals.Insertions != 1 || out.Totals.Deletions != 0 {
+		t.Errorf("totals = %+v", out.Totals)
+	}
+	if out.Download != nil {
+		t.Error("download present without want_patch")
 	}
 
-	// Between two refs.
+	// Between two refs: added file.
 	out, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("org/app"), BaseRef: "HEAD~1", TargetRef: "HEAD"})
 	if err != nil {
 		t.Fatalf("diff refs: %v", err)
 	}
-	if !strings.Contains(out.Diff, "other.txt") {
-		t.Errorf("ref diff missing other.txt:\n%s", out.Diff)
+	if len(out.Files) != 1 || out.Files[0].Path != "other.txt" || out.Files[0].Status != "A" {
+		t.Errorf("files = %+v, want one A other.txt", out.Files)
 	}
 
 	// Path filter limits output to that file.
@@ -330,8 +338,8 @@ func TestDiffTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("diff path: %v", err)
 	}
-	if strings.Contains(out.Diff, "other.txt") {
-		t.Errorf("path filter leaked other.txt:\n%s", out.Diff)
+	if len(out.Files) != 0 {
+		t.Errorf("path filter leaked files: %+v", out.Files)
 	}
 
 	// target_ref without base_ref.
@@ -342,7 +350,35 @@ func TestDiffTool(t *testing.T) {
 	_, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("org/app"), BaseRef: "HEAD", Path: "../secret"})
 	wantCode(t, err, CodeInvalidArg)
 
-	// Size cap: a >1MiB diff is truncated.
+	// want_patch: full patch over a single-use download URL.
+	out, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("org/app"), BaseRef: "HEAD", WantPatch: true})
+	if err != nil {
+		t.Fatalf("diff want_patch: %v", err)
+	}
+	if out.Download == nil {
+		t.Fatal("want_patch produced no download URL")
+	}
+	code, body, hdr := env.get(t, "reader", out.Download.URL)
+	if code != http.StatusOK {
+		t.Fatalf("download: HTTP %d", code)
+	}
+	if !strings.Contains(string(body), "+changed") {
+		t.Errorf("downloaded patch missing worktree change:\n%s", body)
+	}
+	sum := sha256.Sum256(body)
+	if hdr.Get("X-Content-SHA256") != hex.EncodeToString(sum[:]) || out.Download.SHA256 != hex.EncodeToString(sum[:]) {
+		t.Errorf("sha256 mismatch: header %q output %q", hdr.Get("X-Content-SHA256"), out.Download.SHA256)
+	}
+	if int64(len(body)) != out.Download.Size {
+		t.Errorf("size = %d, want %d", len(body), out.Download.Size)
+	}
+	// Single-use: a second GET fails.
+	code, _, _ = env.get(t, "reader", out.Download.URL)
+	if code == http.StatusOK {
+		t.Error("download URL was reusable")
+	}
+
+	// Big change: compact response stays small; totals stay exact.
 	big := strings.Repeat("aaa line of text\n", 40000) // ~680KB
 	writeFile(t, dir, "big.txt", big)
 	commitAll(t, dir, "add big")
@@ -351,11 +387,11 @@ func TestDiffTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("diff big: %v", err)
 	}
-	if !out.Truncated {
-		t.Errorf("big diff not truncated (len %d)", len(out.Diff))
+	if len(out.Files) > maxDiffFiles {
+		t.Errorf("file list not capped: %d", len(out.Files))
 	}
-	if len(out.Diff) > maxDiffBytes {
-		t.Errorf("truncated diff still over cap: %d", len(out.Diff))
+	if out.Totals.Insertions < 40000 {
+		t.Errorf("totals not exact for big change: %+v", out.Totals)
 	}
 }
 
@@ -370,17 +406,22 @@ func TestShowFileTool(t *testing.T) {
 	}
 	commitAll(t, dir, "add nested and binary")
 	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
+	env := newDPEnv(t, d.Audit, "reader")
+	d.DataPlane = env.store
 
-	// Text file.
+	// Text file: metadata only, no content inline.
 	out, err := callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: "file.txt"})
 	if err != nil {
 		t.Fatalf("show_file: %v", err)
 	}
-	if out.Content != "hello\n" || out.Encoding != "utf-8" {
-		t.Errorf("content = %q encoding = %q", out.Content, out.Encoding)
+	if out.Size != int64(len("hello\n")) || out.Lines != 1 || out.Binary {
+		t.Errorf("metadata = %+v, want size 6, lines 1, text", out)
 	}
-	if out.Size != int64(len("hello\n")) {
-		t.Errorf("size = %d, want %d", out.Size, len("hello\n"))
+	if out.BlobSHA == "" {
+		t.Errorf("blob_sha empty")
+	}
+	if out.Download != nil {
+		t.Error("download present without want_content")
 	}
 	if out.Ref != "HEAD" {
 		t.Errorf("ref = %q, want HEAD default", out.Ref)
@@ -391,44 +432,62 @@ func TestShowFileTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("show nested: %v", err)
 	}
-	if out.Content != "nested content\n" {
-		t.Errorf("nested content = %q", out.Content)
+	if out.Lines != 1 || out.Size != int64(len("nested content\n")) {
+		t.Errorf("nested metadata = %+v", out)
 	}
 
-	// Binary file comes back base64.
+	// Binary file (NUL byte in the first 8000 bytes): binary flag, no lines.
 	out, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: "bin.dat"})
 	if err != nil {
 		t.Fatalf("show binary: %v", err)
 	}
-	if out.Encoding != "base64" {
-		t.Fatalf("binary encoding = %q, want base64", out.Encoding)
-	}
-	raw, err := base64.StdEncoding.DecodeString(out.Content)
-	if err != nil {
-		t.Fatalf("decode base64: %v", err)
-	}
-	if !errors.Is(err, nil) && string(raw) != string([]byte{0xff, 0xfe, 0x00, 0x01}) {
-		t.Errorf("binary roundtrip mismatch: %v", raw)
+	if !out.Binary || out.Lines != -1 {
+		t.Errorf("binary metadata = %+v, want binary with unknown lines", out)
 	}
 
-	// A binary file whose first MiB is valid UTF-8 must still be detected as
-	// binary (encoding decided on full content, before clipping).
-	big := bytes.Repeat([]byte("A"), maxFileBytes) // exactly at the cap: valid UTF-8
-	big = append(big, 0xff)                        // one binary byte past the cap
+	// A file over the scan cap reports unknown lines but still detects
+	// binary from the first 8000 bytes.
+	big := bytes.Repeat([]byte("A"), maxFileScanBytes)
+	big = append(big, 0x00) // NUL past the scan cap but inside the sniff window? no — past it
 	writeFile(t, dir, "big.dat", string(big))
-	commitAll(t, dir, "add big binary")
+	commitAll(t, dir, "add big")
 	out, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: "big.dat"})
 	if err != nil {
-		t.Fatalf("show big binary: %v", err)
+		t.Fatalf("show big: %v", err)
 	}
-	if out.Encoding != "base64" {
-		t.Errorf("big binary encoding = %q, want base64 (binary byte past the cap)", out.Encoding)
-	}
-	if !out.Truncated {
-		t.Error("big binary should be truncated")
+	if out.Lines != -1 {
+		t.Errorf("big file lines = %d, want -1 (over scan cap)", out.Lines)
 	}
 	if out.Size != int64(len(big)) {
 		t.Errorf("size = %d, want %d", out.Size, len(big))
+	}
+
+	// want_content: content over a single-use download URL.
+	out, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: "file.txt", WantContent: true})
+	if err != nil {
+		t.Fatalf("show_file want_content: %v", err)
+	}
+	if out.Download == nil {
+		t.Fatal("want_content produced no download URL")
+	}
+	code, body, hdr := env.get(t, "reader", out.Download.URL)
+	if code != http.StatusOK {
+		t.Fatalf("download: HTTP %d", code)
+	}
+	if string(body) != "hello\n" {
+		t.Errorf("downloaded content = %q, want hello\\n", body)
+	}
+	sum := sha256.Sum256(body)
+	if out.Download.SHA256 != hex.EncodeToString(sum[:]) || hdr.Get("X-Content-SHA256") != out.Download.SHA256 {
+		t.Errorf("sha256 mismatch")
+	}
+	if hdr.Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("missing nosniff header")
+	}
+	// Single-use.
+	code, _, _ = env.get(t, "reader", out.Download.URL)
+	if code == http.StatusOK {
+		t.Error("download URL was reusable")
 	}
 
 	// Missing file.

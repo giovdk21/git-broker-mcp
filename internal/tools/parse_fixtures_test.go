@@ -6,9 +6,10 @@ import (
 
 // Fixture tests for the git-output parsers. These run everywhere — including
 // -short mode on every push — with no git binary required. The fixtures are
-// recorded `git status --porcelain=v2 -z --branch` and `git log
-// --format=%H%x00%an%x00%ae%x00%aI%x00%s%x00` outputs; if git ever changes
-// these machine-readable formats, the real-git integration tests (pre-release
+// recorded `git status --porcelain=v2 -z --branch`, `git log
+// --format=%H%x00%s%x00` (oneline), `git diff --numstat -z`, and
+// `git diff --name-status -z` outputs; if git ever changes these
+// machine-readable formats, the real-git integration tests (pre-release
 // CI) catch it and the fixtures are updated here.
 
 func TestParseStatusV2Fixtures(t *testing.T) {
@@ -134,23 +135,21 @@ func TestParseStatusV2Fixtures(t *testing.T) {
 }
 
 func TestParseLogPageFixtures(t *testing.T) {
-	// Mirrors `git log --format=%H%x00%an%x00%ae%x00%aI%x00%s%x00`: every
+	// Mirrors `git log --format=%H%x00%s%x00` (oneline): every
 	// field NUL-terminated, records separated by git's inter-commit "\n".
-	record := func(sha, name, email, date, subject string) string {
-		return sha + "\x00" + name + "\x00" + email + "\x00" + date + "\x00" + subject + "\x00\n"
+	record := func(sha, subject string) string {
+		return sha + "\x00" + subject + "\x00\n"
 	}
-	data := record("aaa", "Alice", "alice@example.com", "2026-01-01T10:00:00Z", "first") +
-		record("bbb", "Bob", "bob@example.com", "2026-01-02T10:00:00Z", "second") +
-		record("ccc", "Carol", "carol@example.com", "2026-01-03T10:00:00Z", "third")
+	data := record("aaa", "first") +
+		record("bbb", "second") +
+		record("ccc", "third")
 
 	// Limit above the record count: everything, no more.
 	commits, hasMore := parseLogPage(data, 10)
 	if hasMore || len(commits) != 3 {
 		t.Fatalf("commits = %d hasMore = %v, want 3/false", len(commits), hasMore)
 	}
-	if commits[0].SHA != "aaa" || commits[0].AuthorName != "Alice" ||
-		commits[0].AuthorEmail != "alice@example.com" ||
-		commits[0].Date != "2026-01-01T10:00:00Z" || commits[0].Subject != "first" {
+	if commits[0].SHA != "aaa" || commits[0].Subject != "first" {
 		t.Errorf("commit 0 = %+v", commits[0])
 	}
 	if commits[2].SHA != "ccc" || commits[2].Subject != "third" {
@@ -170,7 +169,7 @@ func TestParseLogPageFixtures(t *testing.T) {
 	}
 
 	// Subject containing a space survives (fields are NUL-separated).
-	commits, _ = parseLogPage(record("eee", "Eve", "e@e.com", "2026-01-05T00:00:00Z", "a subject with spaces"), 10)
+	commits, _ = parseLogPage(record("eee", "a subject with spaces"), 10)
 	if len(commits) != 1 || commits[0].Subject != "a subject with spaces" {
 		t.Errorf("spaced subject = %+v", commits)
 	}
@@ -179,7 +178,7 @@ func TestParseLogPageFixtures(t *testing.T) {
 	// embed \x1e/\x1f control bytes. They must stay inside the subject
 	// field — no forged records, no truncation of the real commit.
 	evil := "evil \x1eFAKESHA\x1fForged Name\x1fforged@x\x1f2026-01-02T00:00:00Z\x1fForged subject\x1e trailing"
-	commits, hasMore = parseLogPage(record("rrr", "Real", "real@x", "2026-01-01T00:00:00Z", evil), 10)
+	commits, hasMore = parseLogPage(record("rrr", evil), 10)
 	if hasMore || len(commits) != 1 {
 		t.Fatalf("injection parse = %+v/%v, want exactly 1 commit", commits, hasMore)
 	}
@@ -187,8 +186,59 @@ func TestParseLogPageFixtures(t *testing.T) {
 		t.Errorf("injection mangled the real commit: %+v", commits[0])
 	}
 	for _, c := range commits {
-		if c.SHA == "FAKESHA" || c.AuthorName == "Forged Name" {
+		if c.SHA == "FAKESHA" {
 			t.Errorf("forged record injected: %+v", c)
 		}
+	}
+}
+
+func TestParseNumstatZFixtures(t *testing.T) {
+	// Mirrors `git diff --numstat -z`: "added\tdeleted\tpath\0" per file,
+	// renames/carries as "added\tdeleted\t\0old\0new\0", binary as "-".
+	data := "1\t2\ta.txt\x00" +
+		"-\t-\tlogo.png\x00" +
+		"3\t0\t\x00old.txt\x00new.txt\x00" +
+		"0\t0\t\x00" // trailing empty record
+	entries := parseNumstatZ(data)
+	if len(entries) != 3 {
+		t.Fatalf("entries = %d, want 3: %+v", len(entries), entries)
+	}
+	if entries[0].path != "a.txt" || entries[0].added != 1 || entries[0].deleted != 2 || entries[0].binary {
+		t.Errorf("entry 0 = %+v", entries[0])
+	}
+	if entries[1].path != "logo.png" || !entries[1].binary {
+		t.Errorf("entry 1 = %+v", entries[1])
+	}
+	if entries[2].path != "new.txt" || entries[2].oldPath != "old.txt" || entries[2].added != 3 {
+		t.Errorf("entry 2 = %+v", entries[2])
+	}
+	if got := parseNumstatZ(""); len(got) != 0 {
+		t.Errorf("empty parse = %+v", got)
+	}
+}
+
+func TestParseNameStatusZFixtures(t *testing.T) {
+	// Mirrors `git diff --name-status -z`: "STATUS\0path\0" per file,
+	// renames/copies as "R100\0old\0new\0".
+	data := "M\x00a.txt\x00" +
+		"A\x00new.txt\x00" +
+		"D\x00gone.txt\x00" +
+		"R100\x00old.txt\x00renamed.txt\x00" +
+		"C075\x00src.txt\x00copy.txt\x00"
+	entries := parseNameStatusZ(data)
+	if len(entries) != 5 {
+		t.Fatalf("entries = %d, want 5: %+v", len(entries), entries)
+	}
+	if entries[0].status != "M" || entries[0].path != "a.txt" {
+		t.Errorf("entry 0 = %+v", entries[0])
+	}
+	if entries[3].status != "R" || entries[3].oldPath != "old.txt" || entries[3].path != "renamed.txt" {
+		t.Errorf("entry 3 = %+v", entries[3])
+	}
+	if entries[4].status != "C" || entries[4].oldPath != "src.txt" || entries[4].path != "copy.txt" {
+		t.Errorf("entry 4 = %+v", entries[4])
+	}
+	if got := parseNameStatusZ(""); len(got) != 0 {
+		t.Errorf("empty parse = %+v", got)
 	}
 }
