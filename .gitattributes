@@ -1,0 +1,4 @@
+# Enforce LF line endings in the working tree on every OS, so files look
+# identical whether committed from Windows, macOS, or Linux. Text files are
+# normalized to LF in the repo; binary files are detected and left alone.
+* text=auto eol=lf
