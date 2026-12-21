@@ -21,8 +21,13 @@ builds:
     ldflags:
       - -s -w -X main.Version={{ .Version }}
 
-# Default archive formats already do the right thing (tar.gz everywhere,
-# zip on Windows), so no archives: section is needed.
+# GoReleaser now defaults to tar.gz on every OS (Windows included), so pin
+# the formats explicitly: tar.gz everywhere, zip on Windows.
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
 
 checksum:
   name_template: checksums.txt
