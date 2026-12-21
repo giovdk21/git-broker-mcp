@@ -147,7 +147,7 @@ When clients reach the broker at a different address than `server.listen`
 `"http://192.168.56.1:8765"`): the single-use upload/download capability URLs
 handed to clients are built from it.
 
-### 5. Optional: install the agent skill
+### 5. Install the agent skill
 
 ```sh
 npx skills add giovdk21/git-broker-mcp
