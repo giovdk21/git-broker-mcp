@@ -1,6 +1,8 @@
 ---
 name: release
 description: Cut a git-broker-mcp release or pre-release — validate locally with GoReleaser, tag, push, wait for the release workflow, then prepend a curated "New in this release" summary to the published release body while keeping GoReleaser's changelog list at the bottom. Load when the user asks to tag, publish, or cut a release.
+metadata:
+  internal: "true"
 ---
 
 # Release
