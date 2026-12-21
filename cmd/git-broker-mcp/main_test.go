@@ -144,6 +144,21 @@ func TestHelpListsSubcommands(t *testing.T) {
 	}
 }
 
+// TestVersionFlag checks --version (any spelling) exits 0 and prints the
+// build-time Version string ("dev" outside release builds, the release tag
+// when GoReleaser's -X main.Version ldflag is set).
+func TestVersionFlag(t *testing.T) {
+	for _, args := range [][]string{{"--version"}, {"-version"}, {"version"}} {
+		code, out := captureStdout(t, func() int { return run(args) })
+		if code != 0 {
+			t.Errorf("run(%v) exit code = %d, want 0", args, code)
+		}
+		if want := "git-broker-mcp " + Version; !strings.Contains(out, want) {
+			t.Errorf("run(%v) output missing %q: %q", args, want, out)
+		}
+	}
+}
+
 // TestPrintUsageConfigFirst checks the usage text tells the user to run the
 // config editor first when the config file is missing.
 func TestPrintUsageConfigFirst(t *testing.T) {

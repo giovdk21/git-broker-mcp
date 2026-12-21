@@ -7,6 +7,7 @@
 //	git-broker-mcp serve  --config-file config.json   (default; long-running server)
 //	git-broker-mcp config [--config-file config.json] [--no-browser]  (one-shot config UI)
 //	git-broker-mcp help                                 (top-level usage)
+//	git-broker-mcp --version                            (print version and exit)
 package main
 
 import (
@@ -38,7 +39,9 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/tools"
 )
 
-// Version is set at build time via -ldflags "-X main.Version=...".
+// Version is set at build time via -ldflags "-X main.Version=..."
+// (GoReleaser injects the release tag); a plain go build keeps the
+// "dev" default.
 var Version = "dev"
 
 func main() {
@@ -50,6 +53,9 @@ func run(args []string) int {
 		switch args[0] {
 		case "-h", "--help", "-help", "help":
 			printUsage(os.Stdout)
+			return 0
+		case "--version", "-version", "version":
+			fmt.Fprintf(os.Stdout, "git-broker-mcp %s\n", Version)
 			return 0
 		}
 	}
@@ -80,6 +86,7 @@ Usage:
                                                      one-shot web config editor; creates the
                                                      config file on save when it is missing
   git-broker-mcp help                                show this help
+  git-broker-mcp --version                           print the version and exit
 
 If the config file does not exist yet, run "git-broker-mcp config" first.
 See "git-broker-mcp serve --help" and "git-broker-mcp config --help" for subcommand flags.
