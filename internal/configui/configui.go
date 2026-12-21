@@ -65,6 +65,11 @@ type Options struct {
 	// default (PowerShell FolderBrowserDialog on Windows, osascript on
 	// macOS, zenity/kdialog elsewhere).
 	PickFolder func(ctx context.Context) (path string, cancelled bool, err error)
+	// HostIdentityHint prefills host_identity when the config file does not
+	// exist yet (e.g. read from the broker HOME's gitconfig via
+	// `git config --global`). Empty fields fall back to the built-in
+	// placeholder. Ignored when the config file already exists.
+	HostIdentityHint config.HostIdentity
 }
 
 // Server is the one-shot config editor.
@@ -118,7 +123,7 @@ func New(opts Options) (*Server, error) {
 		s.cfg = cfg
 		s.existed = true
 	case errors.Is(err, fs.ErrNotExist):
-		s.cfg = defaultsFor(opts.ConfigPath)
+		s.cfg = defaultsFor(opts.ConfigPath, opts.HostIdentityHint)
 	default:
 		return nil, fmt.Errorf("existing config %s is unusable (fix it or remove it): %w", opts.ConfigPath, err)
 	}
@@ -127,12 +132,21 @@ func New(opts Options) (*Server, error) {
 
 // defaultsFor builds the starting point for a missing config file. Save
 // still validates, so the operator must add at least one root, one token,
-// and one grant before the first save succeeds (fail closed).
-func defaultsFor(path string) *config.Config {
+// and one grant before the first save succeeds (fail closed). A non-empty
+// hint prefills host_identity (e.g. from the broker HOME's gitconfig);
+// empty hint fields keep the built-in placeholder.
+func defaultsFor(path string, hint config.HostIdentity) *config.Config {
+	identity := config.HostIdentity{Name: "Host Broker", Email: "broker@host.local"}
+	if hint.Name != "" {
+		identity.Name = hint.Name
+	}
+	if hint.Email != "" {
+		identity.Email = hint.Email
+	}
 	return &config.Config{
 		Server:       config.ServerConfig{Listen: "127.0.0.1:8765", Endpoint: "/mcp"},
 		Scan:         config.ScanConfig{MaxDepth: 3},
-		HostIdentity: config.HostIdentity{Name: "Host Broker", Email: "broker@host.local"},
+		HostIdentity: identity,
 		Tokens:       map[string]config.Token{},
 		Audit:        config.AuditConfig{Path: filepath.Join(filepath.Dir(path), "audit.jsonl")},
 	}

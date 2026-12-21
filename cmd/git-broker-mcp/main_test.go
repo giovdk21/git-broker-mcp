@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 )
 
 // captureStderr runs f with os.Stderr redirected to a pipe and returns
@@ -97,5 +101,87 @@ func TestServeBadConfig(t *testing.T) {
 	}
 	if !strings.Contains(out, "parse config") {
 		t.Errorf("stderr should contain the parse error, got: %q", out)
+	}
+}
+
+// captureStdout runs f with os.Stdout redirected to a pipe and returns
+// f's result plus everything written to stdout.
+func captureStdout(t *testing.T, f func() int) (int, string) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("pipe: %v", err)
+	}
+	old := os.Stdout
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+
+	code := f()
+	w.Close()
+	os.Stdout = old
+
+	var buf bytes.Buffer
+	if _, err := io.Copy(&buf, r); err != nil {
+		t.Fatalf("read stdout: %v", err)
+	}
+	r.Close()
+	return code, buf.String()
+}
+
+// TestHelpListsSubcommands checks the top-level help (any spelling) exits 0
+// and mentions both subcommands plus the serve default.
+func TestHelpListsSubcommands(t *testing.T) {
+	for _, args := range [][]string{{"--help"}, {"-h"}, {"help"}} {
+		code, out := captureStdout(t, func() int { return run(args) })
+		if code != 0 {
+			t.Errorf("run(%v) exit code = %d, want 0", args, code)
+		}
+		for _, want := range []string{"serve", "config", "default subcommand"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("run(%v) help missing %q:\n%s", args, want, out)
+			}
+		}
+	}
+}
+
+// TestPrintUsageConfigFirst checks the usage text tells the user to run the
+// config editor first when the config file is missing.
+func TestPrintUsageConfigFirst(t *testing.T) {
+	var buf bytes.Buffer
+	printUsage(&buf)
+	if !strings.Contains(buf.String(), "git-broker-mcp config") {
+		t.Errorf("usage missing config hint:\n%s", buf.String())
+	}
+}
+
+// TestGitIdentityHint checks the host_identity prefill helper: it reads
+// user.name/user.email from the broker HOME's .gitconfig through the
+// isolated executor, and yields empty fields when nothing is provisioned.
+func TestGitIdentityHint(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available on PATH")
+	}
+	home := t.TempDir()
+	gx, err := gitx.New(gitx.Options{HomeDir: home})
+	if err != nil {
+		t.Skipf("gitx.New: %v", err)
+	}
+	cfg := "[user]\n\tname = Ada Lovelace\n\temail = ada@example.com\n"
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hint := gitIdentityHint(context.Background(), gx)
+	if hint.Name != "Ada Lovelace" || hint.Email != "ada@example.com" {
+		t.Errorf("hint = %+v, want Ada Lovelace <ada@example.com>", hint)
+	}
+
+	// Empty broker HOME: unset keys yield empty fields, no error.
+	gx2, err := gitx.New(gitx.Options{HomeDir: t.TempDir()})
+	if err != nil {
+		t.Fatalf("gitx.New: %v", err)
+	}
+	hint2 := gitIdentityHint(context.Background(), gx2)
+	if hint2.Name != "" || hint2.Email != "" {
+		t.Errorf("hint = %+v, want empty", hint2)
 	}
 }

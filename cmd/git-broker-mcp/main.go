@@ -6,6 +6,7 @@
 //
 //	git-broker-mcp serve  --config-file config.json   (default; long-running server)
 //	git-broker-mcp config [--config-file config.json] [--no-browser]  (one-shot config UI)
+//	git-broker-mcp help                                 (top-level usage)
 package main
 
 import (
@@ -21,6 +22,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -44,6 +46,13 @@ func main() {
 }
 
 func run(args []string) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "-h", "--help", "-help", "help":
+			printUsage(os.Stdout)
+			return 0
+		}
+	}
 	cmd := "serve"
 	if len(args) > 0 && args[0] != "" && args[0][0] != '-' {
 		cmd = args[0]
@@ -60,6 +69,23 @@ func run(args []string) int {
 	}
 }
 
+// printUsage writes the top-level usage: both subcommands, the serve
+// default, and the config-first hint.
+func printUsage(w io.Writer) {
+	fmt.Fprint(w, `git-broker-mcp — MCP broker exposing host-side git clones to AI agents.
+
+Usage:
+  git-broker-mcp [serve] [--config-file <path>]      run the broker (serve is the default subcommand)
+  git-broker-mcp config [--config-file <path>] [--no-browser]
+                                                     one-shot web config editor; creates the
+                                                     config file on save when it is missing
+  git-broker-mcp help                                show this help
+
+If the config file does not exist yet, run "git-broker-mcp config" first.
+See "git-broker-mcp serve --help" and "git-broker-mcp config --help" for subcommand flags.
+`)
+}
+
 // runConfig runs the one-shot web config editor: bind 127.0.0.1 on an
 // ephemeral port, print + auto-open the tokened URL, and exit after save,
 // ~5 minutes idle, or Ctrl-C.
@@ -72,6 +98,9 @@ func runConfig(args []string) int {
 	configPath := flags.String("config-file", defaultPath, "path to the JSON config file (created on save when missing)")
 	noBrowser := flags.Bool("no-browser", false, "do not auto-open the browser; print the URL instead")
 	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 
@@ -79,7 +108,9 @@ func runConfig(args []string) int {
 	// default sibling of the config file. Config changes are audit events.
 	auditPath := filepath.Join(filepath.Dir(*configPath), "audit.jsonl")
 	author := "config-editor"
+	var existing *config.Config
 	if cfg, err := config.Load(*configPath); err == nil {
+		existing = cfg
 		if cfg.Audit.Path != "" {
 			auditPath = cfg.Audit.Path
 		}
@@ -92,7 +123,26 @@ func runConfig(args []string) int {
 	}
 	defer auditLog.Close()
 
-	editor, err := configui.New(configui.Options{ConfigPath: *configPath, Audit: auditLog})
+	// Prefill host_identity for a NEW config from the broker HOME's
+	// gitconfig: the isolated executor runs `git config --global` with
+	// HOME = broker HOME, so it reads <broker-home>/.gitconfig — the file
+	// the getting-started guide asks the operator to provision. Skipped
+	// entirely when the config file already exists (the hint is ignored
+	// there, so the subprocess calls would be wasted). Best effort: any
+	// failure leaves the built-in placeholder. Side effect: gitx.New
+	// creates the broker HOME (0700 + no-op askpass) if missing.
+	hint := config.HostIdentity{}
+	if existing == nil {
+		if gx, err := gitx.New(gitx.Options{}); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			hint = gitIdentityHint(ctx, gx)
+		} else {
+			fmt.Fprintf(os.Stderr, "git-broker-mcp: config: identity prefill unavailable (%v); using placeholder identity\n", err)
+		}
+	}
+
+	editor, err := configui.New(configui.Options{ConfigPath: *configPath, Audit: auditLog, HostIdentityHint: hint})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "git-broker-mcp: config: %v\n", err)
 		return 1
@@ -130,6 +180,20 @@ func runConfig(args []string) int {
 	return 0
 }
 
+// gitIdentityHint reads the broker HOME's git identity (user.name /
+// user.email) through the isolated executor, for prefilling host_identity
+// in a new config. Best effort: unset keys yield empty fields.
+func gitIdentityHint(ctx context.Context, gx *gitx.Executor) config.HostIdentity {
+	var hint config.HostIdentity
+	if r, err := gx.Git(ctx, gx.Home, "config", "--global", "user.name"); err == nil {
+		hint.Name = strings.TrimSpace(r.Stdout)
+	}
+	if r, err := gx.Git(ctx, gx.Home, "config", "--global", "user.email"); err == nil {
+		hint.Email = strings.TrimSpace(r.Stdout)
+	}
+	return hint
+}
+
 func runServe(args []string) int {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	defaultPath, err := config.DefaultPath()
@@ -138,6 +202,9 @@ func runServe(args []string) int {
 	}
 	configPath := flags.String("config-file", defaultPath, "path to the JSON config file")
 	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 

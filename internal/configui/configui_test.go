@@ -817,3 +817,72 @@ func TestNewRefusesCorruptConfig(t *testing.T) {
 		t.Errorf("error = %v, want 'unusable'", err)
 	}
 }
+
+// TestHostIdentityHintPrefill checks that a NEW config prefills
+// host_identity from the hint (full, partial, and absent), and that an
+// existing config keeps its stored identity regardless of the hint.
+func TestHostIdentityHintPrefill(t *testing.T) {
+	dir := t.TempDir()
+
+	// Full hint on a missing config.
+	s, err := New(Options{
+		ConfigPath:       filepath.Join(dir, "a.json"),
+		HostIdentityHint: config.HostIdentity{Name: "Ada Lovelace", Email: "ada@example.com"},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if s.cfg.HostIdentity.Name != "Ada Lovelace" || s.cfg.HostIdentity.Email != "ada@example.com" {
+		t.Errorf("identity = %+v, want full hint", s.cfg.HostIdentity)
+	}
+
+	// Partial hint: empty fields keep the placeholder.
+	s2, err := New(Options{
+		ConfigPath:       filepath.Join(dir, "b.json"),
+		HostIdentityHint: config.HostIdentity{Name: "Ada Lovelace"},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if s2.cfg.HostIdentity.Name != "Ada Lovelace" || s2.cfg.HostIdentity.Email != "broker@host.local" {
+		t.Errorf("identity = %+v, want hint name + placeholder email", s2.cfg.HostIdentity)
+	}
+
+	// No hint: built-in placeholder.
+	s3, err := New(Options{ConfigPath: filepath.Join(dir, "c.json")})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if s3.cfg.HostIdentity.Name != "Host Broker" || s3.cfg.HostIdentity.Email != "broker@host.local" {
+		t.Errorf("identity = %+v, want placeholder", s3.cfg.HostIdentity)
+	}
+
+	// Existing config: hint ignored, stored identity kept.
+	existingPath := filepath.Join(dir, "d.json")
+	stored := &config.Config{
+		Server:       config.ServerConfig{Listen: "127.0.0.1:8765", Endpoint: "/mcp"},
+		Scan:         config.ScanConfig{Roots: []string{dir}, MaxDepth: 1},
+		HostIdentity: config.HostIdentity{Name: "Stored Name", Email: "stored@example.com"},
+		Tokens: map[string]config.Token{
+			"t": {Secret: "0123456789abcdef", Repos: map[string]string{"org/app": "read"}},
+		},
+		Audit: config.AuditConfig{Path: filepath.Join(dir, "audit.jsonl")},
+	}
+	data, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existingPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s4, err := New(Options{
+		ConfigPath:       existingPath,
+		HostIdentityHint: config.HostIdentity{Name: "Hint Name", Email: "hint@example.com"},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if s4.cfg.HostIdentity.Name != "Stored Name" || s4.cfg.HostIdentity.Email != "stored@example.com" {
+		t.Errorf("identity = %+v, want stored identity (hint ignored)", s4.cfg.HostIdentity)
+	}
+}
