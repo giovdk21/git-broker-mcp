@@ -7,22 +7,16 @@ The broker runs on a hardened host and holds the credentials (`~/.ssh`,
 Streamable HTTP with a per-token bearer credential, and the broker exposes
 only the operator-placed clones on disk, filtered per token + ACL.
 
-**Status:** token auth, repo discovery, `list_repos`, `link_repo` (per-project
-opt-in for agent clients), the full read tier (`status`, `log`, `diff`,
-`show_file`, `list_branches`, `fetch`, `verify`), the write tier
-(`apply_commits`, `push`, `pull`, `switch_branch`, `create_branch`), the merge
-tier (`create_pr`/`create_mr`, `update_pr`, `pr_status`, `approve_pr`,
-`merge_pr`), the forge extras (`ci_status`, `list_prs`, `pr_comments`,
-`add_pr_comment`), and the one-shot config editor (`git-broker-mcp config`)
-are implemented, all running through hardened subprocess executors. Repos may
+All git operations run through hardened subprocess executors. Repos may
 use sha1 or sha256 object formats (`git init --object-format=sha256`,
 git ≥ 2.29) — shas are treated as opaque strings everywhere. Bulk data —
-patches, file contents, full diffs — never flows through tool calls in either
-direction: tools carry metadata only and hand out single-use, short-lived
-capability URLs on a companion data plane, so the model's context stays small
-(see [docs/client-harness.md](docs/client-harness.md) for the client contract;
-the agent skill in [`skills/git-broker-client`](skills/git-broker-client/SKILL.md)
-ships the `put`/`get` transfer tool, and
+patches, file contents, full diffs, tree archives — never flows through tool
+calls in either direction: tools carry metadata only and hand out single-use,
+short-lived capability URLs on a companion data plane, so the model's context
+stays small (see [docs/client-harness.md](docs/client-harness.md) for the
+client contract; the agent skill in
+[`skills/git-broker-client`](skills/git-broker-client/SKILL.md) ships the
+`put`/`get` transfer tool, and
 [`docs/reference-harness.py`](docs/reference-harness.py) is an operator
 validation loop). See
 [docs/known-limitations.md](docs/known-limitations.md) for the deliberate
