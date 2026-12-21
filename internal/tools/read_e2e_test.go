@@ -258,3 +258,49 @@ func (f *readFixture) connectReader(t *testing.T) *mcp.ClientSession {
 	t.Cleanup(func() { cs.Close() })
 	return cs
 }
+
+// TestLinkRepoEndToEnd exercises link_repo over real MCP: success on a
+// granted repo (file name, exact content, repo echo), ACL denial on an
+// ungranted repo, repo_not_found on an unknown ID, and audit records.
+func TestLinkRepoEndToEnd(t *testing.T) {
+	requireReadE2E(t)
+	f := newReadFixture(t)
+	cs := f.connectReader(t)
+
+	out, res := callReadTool[tools.LinkRepoOutput](t, cs, "link_repo", map[string]any{"repo": "org/app"})
+	if res.IsError {
+		t.Fatalf("link_repo returned error: %s", res.Content)
+	}
+	if out.File != ".git-broker-mcp.local.json" {
+		t.Errorf("file = %q, want .git-broker-mcp.local.json", out.File)
+	}
+	if out.Content.Version != 1 || !out.Content.Enabled || out.Content.Repo != "org/app" {
+		t.Errorf("content = %+v, want {version:1 enabled:true repo:org/app}", out.Content)
+	}
+	if out.Repo.ID != "org/app" || out.Repo.Forge != "github" || out.Repo.Tier != "read" {
+		t.Errorf("repo = %+v, want id org/app forge github tier read", out.Repo)
+	}
+	if !strings.Contains(out.Instructions, ".gitignore") {
+		t.Errorf("instructions should mention .gitignore: %s", out.Instructions)
+	}
+
+	// ACL denial: reader has no grant on org/other.
+	_, res = callReadTool[tools.LinkRepoOutput](t, cs, "link_repo", map[string]any{"repo": "org/other"})
+	if !res.IsError {
+		t.Error("link_repo on ungranted repo should return a tool error")
+	}
+
+	// Unknown repo ID.
+	_, res = callReadTool[tools.LinkRepoOutput](t, cs, "link_repo", map[string]any{"repo": "org/missing"})
+	if !res.IsError {
+		t.Error("link_repo on unknown repo should return a tool error")
+	}
+
+	log2 := f.audit.String()
+	if !strings.Contains(log2, `"tool":"link_repo"`) {
+		t.Errorf("audit log missing link_repo event: %s", log2)
+	}
+	if !strings.Contains(log2, `"status":"denied"`) {
+		t.Errorf("audit log missing denial event: %s", log2)
+	}
+}

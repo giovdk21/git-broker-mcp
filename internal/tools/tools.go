@@ -127,6 +127,14 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 		listRepos(d, tokenID)))
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "link_repo",
+		Description: "Link the client's current project to one of this token's repos: validates access and returns the exact .git-broker-mcp.local.json content plus instructions. The broker runs on the host and cannot write client files — the AGENT writes the returned content into the client project root after confirming with the user, and should suggest keeping the file out of version control (.gitignore or .git/info/exclude; it is per-user link state, never a secret store). Opting out needs no call: the agent writes {\"version\": 1, \"enabled\": false} itself. Requires the read tier.",
+	}, withGuard(d, tokenID, "link_repo", acl.TierRead,
+		func(in LinkRepoInput) string { return in.Repo },
+		nil,
+		linkRepo(d, tokenID)))
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "status",
 		Description: "Show the working tree status of a repo: current branch, ahead/behind vs upstream, and changed paths. Requires the read tier.",
 	}, withGuard(d, tokenID, "status", acl.TierRead,

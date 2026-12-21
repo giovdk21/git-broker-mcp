@@ -7,6 +7,7 @@ import (
 
 	"github.com/giovdk21/git-broker-mcp/internal/acl"
 	"github.com/giovdk21/git-broker-mcp/internal/forge"
+	"github.com/giovdk21/git-broker-mcp/internal/repos"
 )
 
 // ListReposInput takes no arguments.
@@ -32,28 +33,34 @@ type ListReposOutput struct {
 	Repos []RepoInfo `json:"repos" jsonschema:"Repositories visible to this token"`
 }
 
+// repoInfo builds the list_repos view of one discovered repo for a token:
+// identity, forge, granted tier, and forge CLI availability (auto-discovered
+// on the host). Shared by list_repos and link_repo.
+func (d *Deps) repoInfo(tokenID string, r repos.Repo) RepoInfo {
+	info := RepoInfo{
+		ID:    r.ID,
+		Forge: string(r.Forge),
+		Tier:  d.ACL.Tier(tokenID, r.ID).String(),
+	}
+	if cli, ok := forge.CLIFor(r.Forge); ok {
+		info.ForgeCLI = string(cli)
+		if d.Forge != nil {
+			info.ForgeCLIAvailable = d.Forge.Available(cli)
+		}
+	}
+	return info
+}
+
 // listRepos returns the repos the token can read, filtered by its ACL, and
 // advertises per-repo forge CLI availability (auto-discovered on the host).
 func listRepos(d *Deps, tokenID string) mcp.ToolHandlerFor[ListReposInput, ListReposOutput] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in ListReposInput) (*mcp.CallToolResult, ListReposOutput, error) {
 		var out ListReposOutput
 		for _, r := range d.Scanner.Repos() {
-			tier := d.ACL.Tier(tokenID, r.ID)
-			if !tier.Allows(acl.TierRead) {
+			if !d.ACL.Tier(tokenID, r.ID).Allows(acl.TierRead) {
 				continue
 			}
-			info := RepoInfo{
-				ID:    r.ID,
-				Forge: string(r.Forge),
-				Tier:  tier.String(),
-			}
-			if cli, ok := forge.CLIFor(r.Forge); ok {
-				info.ForgeCLI = string(cli)
-				if d.Forge != nil {
-					info.ForgeCLIAvailable = d.Forge.Available(cli)
-				}
-			}
-			out.Repos = append(out.Repos, info)
+			out.Repos = append(out.Repos, d.repoInfo(tokenID, r))
 		}
 		return nil, out, nil
 	}
