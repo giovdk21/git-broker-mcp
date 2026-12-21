@@ -200,7 +200,10 @@
     margin-top: 14px; align-items: center; font-size: 13px;
   }
   .adv-grid label { color: var(--muted); font-family: var(--mono); font-size: 12px; }
-  .adv-grid input, .adv-grid select, .adv-grid textarea { width: 100%; }
+  /* Checkboxes keep their intrinsic 16px size (input[type="checkbox"] rule);
+     without :not([type="checkbox"]) this later, equal-specificity rule would
+     stretch them to 100% and center the glyph in the oversized box. */
+  .adv-grid input:not([type="checkbox"]), .adv-grid select, .adv-grid textarea { width: 100%; }
   .adv-grid .full { grid-column: 1 / -1; }
   [hidden] { display: none !important; }
 </style>
