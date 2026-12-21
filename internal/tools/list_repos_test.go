@@ -44,6 +44,12 @@ func TestListReposForgeCLIAvailability(t *testing.T) {
 	if local.Forge != "none" || local.ForgeCLI != "" || local.ForgeCLIAvailable {
 		t.Errorf("git-only repo = %+v, want no forge_cli, unavailable", local)
 	}
+	if !gh.HasOrigin || !gl.HasOrigin {
+		t.Errorf("repos with an origin should advertise has_origin=true: gh=%v gl=%v", gh.HasOrigin, gl.HasOrigin)
+	}
+	if local.HasOrigin {
+		t.Errorf("no-origin repo should advertise has_origin=false: %+v", local)
+	}
 }
 
 // TestListReposForgeCLIUnavailable checks the advertised availability when

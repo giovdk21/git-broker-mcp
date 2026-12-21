@@ -26,6 +26,10 @@ type RepoInfo struct {
 	// host. Merge-tier tools (create_pr, merge_pr, …) need it; credential
 	// auth is verified separately at call time.
 	ForgeCLIAvailable bool `json:"forge_cli_available" jsonschema:"True when the forge CLI binary is discovered on the host; merge-tier tools need it"`
+	// HasOrigin is false when the host clone has no origin remote: the
+	// repo is fully usable locally (read/write/verify/pull), but fetch
+	// and push fail with no_remote until an origin is added.
+	HasOrigin bool `json:"has_origin" jsonschema:"True when the host clone has an origin remote; false means fetch/push are unavailable (no_remote) but local tools work"`
 }
 
 // ListReposOutput is the result of list_repos.
@@ -38,9 +42,10 @@ type ListReposOutput struct {
 // on the host). Shared by list_repos and link_repo.
 func (d *Deps) repoInfo(tokenID string, r repos.Repo) RepoInfo {
 	info := RepoInfo{
-		ID:    r.ID,
-		Forge: string(r.Forge),
-		Tier:  d.ACL.Tier(tokenID, r.ID).String(),
+		ID:        r.ID,
+		Forge:     string(r.Forge),
+		Tier:      d.ACL.Tier(tokenID, r.ID).String(),
+		HasOrigin: r.Origin != "",
 	}
 	if cli, ok := forge.CLIFor(r.Forge); ok {
 		info.ForgeCLI = string(cli)

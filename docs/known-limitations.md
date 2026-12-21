@@ -27,6 +27,15 @@ noted where they exist.
   A non-fast-forward push means the host branch moved on — recover via
   `fetch`/`pull`/`verify`, or the operator runs `git push --force` on the
   host directly, out of band and deliberate.
+- **Repos without an origin remote are local-only.** A host clone with no
+  `origin` is still discovered (the repo ID falls back to its relative path
+  under the scan root) and fully usable for local operations — the read
+  tools, `apply_commits`, the branch tools, `verify`, and `pull` (which
+  diffs two local host commits and never touches the network, so operator
+  commits made directly on the host reach the client). `fetch` and `push`
+  fail with a clear `no_remote` error, and forge tools are unsupported
+  (forge `none`). Add an origin remote on the host to enable sync;
+  `list_repos` advertises `has_origin` so clients see this upfront.
 - **Downstream sync (host → client) is patch-based.** The broker computes the
   diff between host-old and host-new trees and hands out a download URL; the
   client applies it locally and re-verifies via tree hash. Native git-object

@@ -26,6 +26,7 @@ const (
 	CodeHostDirty  = "host_dirty"  // write refused: host worktree has changes
 	CodePushDenied = "push_denied" // branch push rules rejected the push
 	CodeTooLarge   = "too_large"   // payload over a size cap
+	CodeNoRemote   = "no_remote"   // repo has no origin remote; fetch/push unavailable
 )
 
 // repoInput is embedded by every tool input that targets one repo.

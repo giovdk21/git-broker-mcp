@@ -36,6 +36,12 @@ func pushTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PushInput, PushOutput]
 		}
 		defer d.lock(repo.ID)()
 
+		// A repo without an origin remote has nowhere to push: fail with
+		// a clear error instead of git's cryptic failure.
+		if repo.Origin == "" {
+			return nil, out, &gitx.Error{Code: CodeNoRemote, Message: "repo has no origin remote on the host; push is unavailable (add an origin remote to enable sync)"}
+		}
+
 		if err := d.checkBranchName(ctx, repo, in.Branch); err != nil {
 			return nil, out, err
 		}
