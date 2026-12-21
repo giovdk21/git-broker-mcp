@@ -2,6 +2,7 @@ package tools
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,17 +14,13 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 )
 
-// newNoOriginDeps builds a Deps over a scan root containing one REAL git
-// repo without an origin remote (repo ID "local/app", branch main with one
-// commit). Skips in -short mode and without git.
-func newNoOriginDeps(t *testing.T) (*Deps, string) {
+// newScannedDeps builds a Deps over root (scanner already run) with the
+// given token configs. Skips in -short mode and without git.
+func newScannedDeps(t *testing.T, root string, tokens []acl.TokenConfig) *Deps {
 	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping real-git integration test in -short mode")
 	}
-	root := t.TempDir()
-	dir := filepath.Join(root, "local", "app")
-	initRepo(t, dir, "") // real repo, no origin (helper in read_tools_test.go)
 	scanner, err := repos.NewScanner([]string{root}, 4, nil, nil)
 	if err != nil {
 		t.Fatalf("NewScanner: %v", err)
@@ -31,9 +28,7 @@ func newNoOriginDeps(t *testing.T) (*Deps, string) {
 	if err := scanner.Rescan(); err != nil {
 		t.Fatalf("Rescan: %v", err)
 	}
-	aclDB, err := acl.New([]acl.TokenConfig{
-		{ID: "writer", Repos: map[string]string{"local/app": "read+write"}},
-	})
+	aclDB, err := acl.New(tokens)
 	if err != nil {
 		t.Fatalf("acl.New: %v", err)
 	}
@@ -42,7 +37,7 @@ func newNoOriginDeps(t *testing.T) (*Deps, string) {
 		t.Skipf("git unavailable: %v", err)
 	}
 	auditBuf := &strings.Builder{}
-	d := &Deps{
+	return &Deps{
 		ACL:     aclDB,
 		Scanner: scanner,
 		Audit:   audit.New(auditBuf, "Test Broker <test@host.local>"),
@@ -52,6 +47,19 @@ func newNoOriginDeps(t *testing.T) (*Deps, string) {
 		Locks:   gitx.NewLocker(),
 		Fetch:   NewFetchThrottle(time.Minute),
 	}
+}
+
+// newNoOriginDeps builds a Deps over a scan root containing one REAL git
+// repo without an origin remote (repo ID "local/app", branch main with one
+// commit).
+func newNoOriginDeps(t *testing.T) (*Deps, string) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "local", "app")
+	initRepo(t, dir, "") // real repo, no origin (helper in read_tools_test.go)
+	d := newScannedDeps(t, root, []acl.TokenConfig{
+		{ID: "writer", Repos: map[string]string{"local/app": "read+write"}},
+	})
 	return d, dir
 }
 
@@ -131,5 +139,37 @@ func TestListReposHasOrigin(t *testing.T) {
 	}
 	if out.Repos[0].ID != "local/app" {
 		t.Errorf("repo ID = %q, want fallback relative path local/app", out.Repos[0].ID)
+	}
+	if out.Repos[0].DefaultBranch != "main" {
+		t.Errorf("default_branch = %q, want main", out.Repos[0].DefaultBranch)
+	}
+}
+
+// TestListReposDefaultBranchUnborn checks that an EMPTY host repo advertises
+// the unborn branch name — the name the host will use for its first commit —
+// so a client can git init -b with the same name.
+func TestListReposDefaultBranchUnborn(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "local", "empty")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitOut(t, dir, "init", "-b", "trunk") // unborn branch, no commits
+	want := gitOut(t, dir, "symbolic-ref", "--short", "HEAD")
+	if want != "trunk" {
+		t.Fatalf("test setup: symbolic-ref = %q, want trunk", want)
+	}
+	d := newScannedDeps(t, root, []acl.TokenConfig{
+		{ID: "writer", Repos: map[string]string{"local/empty": "read+write"}},
+	})
+	out, err := callTool(t, listRepos(d, "writer"), ListReposInput{})
+	if err != nil {
+		t.Fatalf("list_repos: %v", err)
+	}
+	if len(out.Repos) != 1 {
+		t.Fatalf("repos = %+v, want 1", out.Repos)
+	}
+	if out.Repos[0].DefaultBranch != "trunk" {
+		t.Errorf("default_branch = %q, want the unborn branch name trunk", out.Repos[0].DefaultBranch)
 	}
 }

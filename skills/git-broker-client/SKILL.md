@@ -34,7 +34,7 @@ bearer secret or any other credential into it.**
 ## 2. One-time consent (link file absent)
 
 1. Call `list_repos` on the broker to see the repos this token can access
-   (id, forge, tier).
+   (id, forge, tier, default_branch, has_origin).
 2. Optionally suggest a match: run `git remote get-url origin` and parse it
    the way the broker does — strip the scheme/host and a trailing `.git`
    (both `git@github.com:org/app.git` and `https://github.com/org/app.git`
@@ -65,6 +65,14 @@ the link file:
 
 Rules:
 
+- When a linked project needs a local repo initialized (e.g. after obtaining
+  the project content), initialize it with the host's branch name:
+  `git init -b <default_branch>` using the `default_branch` advertised by
+  `list_repos` / `link_repo`, so client and host branch names match. On an
+  empty host repo this is the unborn branch name the host will use for its
+  first commit.
+- If `has_origin` is false, the host clone has no origin remote: `fetch` and
+  `push` fail with `no_remote`; local tools and `pull` still work.
 - Tool calls and results carry metadata only. When a result carries
   capability URLs (`uploads` after `apply_commits`, or `download` on `pull` /
   `diff` with `want_patch` / `show_file` with `want_content`), do not try to

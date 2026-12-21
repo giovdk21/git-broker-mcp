@@ -54,7 +54,7 @@ func linkRepo(d *Deps, tokenID string) mcp.ToolHandlerFor[LinkRepoInput, LinkRep
 				Enabled: true,
 				Repo:    repo.ID,
 			},
-			Repo:         d.repoInfo(tokenID, repo),
+			Repo:         d.repoInfo(ctx, tokenID, repo),
 			Instructions: "Write `content` as JSON to `" + LinkFileName + "` at the root of the CLIENT project (the agent's working directory) — this broker runs on the host and cannot write client files. First confirm with the user that this project should be linked to repo " + repo.ID + ". After writing, ask the user whether to keep the file out of version control and suggest adding it to .gitignore or .git/info/exclude (it is per-user link state, not project settings). Never write the bearer secret or any other credential into this file. To opt out instead, do not call this tool again: write {\"version\": 1, \"enabled\": false} to the same file. Once the file exists with enabled=true, route this project's git operations through the broker tools with repo=" + repo.ID + ".",
 		}
 		return nil, out, nil

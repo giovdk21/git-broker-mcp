@@ -30,6 +30,12 @@ type RepoInfo struct {
 	// repo is fully usable locally (read/write/verify/pull), but fetch
 	// and push fail with no_remote until an origin is added.
 	HasOrigin bool `json:"has_origin" jsonschema:"True when the host clone has an origin remote; false means fetch/push are unavailable (no_remote) but local tools work"`
+	// DefaultBranch is the host clone's default branch (the HEAD symref
+	// target). On an empty repo this is the unborn branch name the host
+	// will use for its first commit. Clients should initialize local
+	// repos with this name (git init -b <default_branch>) so client and
+	// host branch names match. Empty when HEAD is detached or unreadable.
+	DefaultBranch string `json:"default_branch,omitempty" jsonschema:"Host default branch (HEAD symref target; on an empty repo, the unborn first-branch name). Initialize local repos with git init -b <default_branch> so branch names match the host"`
 }
 
 // ListReposOutput is the result of list_repos.
@@ -38,14 +44,24 @@ type ListReposOutput struct {
 }
 
 // repoInfo builds the list_repos view of one discovered repo for a token:
-// identity, forge, granted tier, and forge CLI availability (auto-discovered
-// on the host). Shared by list_repos and link_repo.
-func (d *Deps) repoInfo(tokenID string, r repos.Repo) RepoInfo {
+// identity, forge, granted tier, forge CLI availability (auto-discovered on
+// the host), origin presence, and the default branch. Shared by list_repos
+// and link_repo. It takes the per-repo lock itself (the default-branch read
+// must not race a concurrent switch_branch), so callers must NOT hold it.
+// The default branch is best-effort: a read failure leaves it empty rather
+// than failing the whole listing.
+func (d *Deps) repoInfo(ctx context.Context, tokenID string, r repos.Repo) RepoInfo {
+	defer d.lock(r.ID)()
 	info := RepoInfo{
 		ID:        r.ID,
 		Forge:     string(r.Forge),
 		Tier:      d.ACL.Tier(tokenID, r.ID).String(),
 		HasOrigin: r.Origin != "",
+	}
+	if d.Git != nil {
+		// Best-effort: old fixtures without an executor (and detached
+		// HEADs) simply leave default_branch empty.
+		info.DefaultBranch = d.currentBranch(ctx, r)
 	}
 	if cli, ok := forge.CLIFor(r.Forge); ok {
 		info.ForgeCLI = string(cli)
@@ -65,7 +81,7 @@ func listRepos(d *Deps, tokenID string) mcp.ToolHandlerFor[ListReposInput, ListR
 			if !d.ACL.Tier(tokenID, r.ID).Allows(acl.TierRead) {
 				continue
 			}
-			out.Repos = append(out.Repos, d.repoInfo(tokenID, r))
+			out.Repos = append(out.Repos, d.repoInfo(ctx, tokenID, r))
 		}
 		return nil, out, nil
 	}
