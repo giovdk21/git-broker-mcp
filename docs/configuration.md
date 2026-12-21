@@ -1,0 +1,63 @@
+# Configuration reference
+
+Every field of the broker's JSON config file, with its default when omitted.
+Unknown fields are rejected. The file lives at a platform-native default path
+in the user profile (see the README's *Getting started*) or wherever
+`--config-file` points; on POSIX it must be mode `0600`.
+
+Most fields can be edited with the one-shot editor (`git-broker-mcp config`).
+The editor manages every field **except** `forge_overrides` and
+`forge.gh_config_dir` / `forge.glab_config_dir`, which it preserves untouched
+from the existing file.
+
+Minimal example:
+
+```json
+{
+  "server": { "listen": "127.0.0.1:8765", "endpoint": "/mcp" },
+  "scan": { "roots": ["C:/code"], "max_depth": 3 },
+  "host_identity": { "name": "Host Broker", "email": "broker@host.local" },
+  "tokens": {
+    "my-agent": {
+      "secret": "<random, at least 16 chars>",
+      "repos": { "org/app": "read" }
+    }
+  },
+  "audit": { "path": "C:/Users/me/broker-audit.jsonl" }
+}
+```
+
+| Field | Default | Notes |
+|---|---|---|
+| `server.listen` | required | `host:port`, e.g. `"127.0.0.1:8765"` |
+| `server.endpoint` | required | MCP path, e.g. `"/mcp"` |
+| `server.allowed_origins` | none | Origin allowlist for browser clients; empty = no Origin check |
+| `server.public_url` | derived from `listen` | Base URL for data-plane capability URLs; wildcards fall back to `127.0.0.1` with a warning |
+| `scan.roots` | required | Directories scanned for clones (must exist) |
+| `scan.max_depth` | `0` | Directory depth below each root; the editor defaults new configs to `3` |
+| `scan.exclude` | none | Glob list, e.g. `"**/node_modules/**"` |
+| `forge_overrides` | none | Map of lowercased origin hostname → `"github"`/`"gitlab"`/`"none"`; wins over heuristics (self-hosted forges). Not managed by the config editor |
+| `host_identity.name` / `.email` | required | Git author identity for host-side commits. The config editor prefills both from the broker HOME's `git config --global user.name` / `user.email` when creating a new config (fallback: `Host Broker <broker@host.local>`) |
+| `tokens.<id>.secret` | required | Bearer credential, ≥ 16 chars; `<id>` is the audit-log identity |
+| `tokens.<id>.repos` | required | Map of repo ID → `"read"` / `"read+write"` / `"read+write+merge"`; must be non-empty |
+| `tokens.<id>.push.allow` | all branches | Glob list of branches a write token may push |
+| `tokens.<id>.push.deny` | `["main", "master"]` | Protected branches; explicit `[]` protects nothing |
+| `tokens.<id>.push.force_push` | `false` | Allow force-push (still subject to allow/deny) |
+| `audit.path` | required | JSONL audit log path (parent dirs created, mode `0600`) |
+| `git.binary` | PATH lookup | Absolute path override; `.exe` suffix auto-tried on Windows |
+| `git.home_dir` | `%APPDATA%\git-broker-mcp\home` (Windows), `~/Library/Application Support/git-broker-mcp/home` (macOS), `~/.config/git-broker-mcp/home` (Linux; `$XDG_CONFIG_HOME` respected) — a `home/` sibling of the default `config.json`, created automatically on first start | Broker-owned `HOME` for git subprocesses — provision credentials + identity here (see README *Getting started*, step 1, and *Configuration* for the rationale) |
+| `git.timeout_seconds` | `30` | Per-command timeout |
+| `git.fetch_timeout_seconds` | `120` | Fetch timeout |
+| `git.fetch_throttle_seconds` | `30` | Min interval between fetches of one repo |
+| `forge.gh_binary` / `forge.glab_binary` | PATH lookup (auto-discovered) | Absolute path overrides |
+| `forge.gh_config_dir` / `forge.glab_config_dir` | broker user's standard per-CLI dir | Credential config passed to the CLIs (host auth inherited). Not managed by the config editor |
+| `forge.merge_method` | `"merge"` | Default for `merge_pr`: `merge`/`squash`/`rebase` |
+| `forge.delete_branch` | `false` | Default for `merge_pr`'s delete_branch |
+| `forge.timeout_seconds` | `60` | Per-command forge CLI timeout |
+
+Repo identity (`org/app`), host, and forge are derived from each discovered
+clone's `origin` URL (`internal/repos/parse.go`): URL and scp-like SSH forms
+are parsed, local paths are not; unparseable origins fall back to a
+path-derived ID with forge `none`. Duplicate repo IDs across scan roots are
+deduplicated (first root wins, warning logged), and the ACL is keyed by repo
+ID — so an ID is unique per broker.

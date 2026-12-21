@@ -58,12 +58,15 @@ shas, counts, statuses, and match/mismatch results.
 
 ## Reference implementation
 
-[`reference-harness.py`](reference-harness.py) is a stdlib-only Python
-reference harness demonstrating the full loop against a running broker:
-verify → local work → `git format-patch` → metadata call → streamed
-upload → retry → verify, plus a pull via download URL. Run it with:
+Two stdlib-only Python artifacts implement this contract (Windows/macOS/Linux,
+Python 3.8+):
 
-```
-python docs/reference-harness.py --url http://127.0.0.1:8765 \
-    --secret <writer-token-secret> --repo org/app --workdir /path/to/client-clone
-```
+- The agent skill [`skills/git-broker-client`](../skills/git-broker-client/SKILL.md)
+  ships [`scripts/harness.py`](../skills/git-broker-client/scripts/harness.py)
+  with `put`/`get` subcommands for capability-URL transfers (streamed
+  uploads, sha256/size-verified downloads) — this is what an agent runs.
+- [`reference-harness.py`](reference-harness.py) (this directory) is an
+  operator smoke test that runs the full loop above against a running broker
+  to validate a setup. See the README's *Getting started* for when and how to
+  run it — note it applies commits to the host branch, so use a disposable
+  repo or a throwaway branch.

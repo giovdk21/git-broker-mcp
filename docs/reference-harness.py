@@ -1,33 +1,73 @@
 #!/usr/bin/env python3
-"""Reference client harness for git-broker-mcp.
+"""Reference validation harness for git-broker-mcp.
+
+Companion to docs/client-harness.md: an operator smoke test that proves a
+running broker's data plane works end to end. The agent-facing transfer
+tools (put/get) ship with the git-broker-client skill; this script is the
+validation loop, not part of the skill.
 
 Demonstrates the harness contract: the model only ever sees metadata,
-shas, and match/mismatch results; this script (the harness) performs all
-uploads and downloads. Stdlib only.
+shas, and match/mismatch results; this script performs all uploads and
+downloads. Stdlib only — runs on Windows, macOS, and Linux with any
+Python 3.8+.
 
-Full loop demonstrated against a running broker:
-  verify -> local work -> git format-patch -> apply_commits metadata call
-  -> streamed upload (PUT per patch) -> retry with request_state -> verify
-  -> pull via download URL -> local git apply -> tree-hash verification.
+Full loop against a running broker:
+  verify base -> format-patch the commit range -> apply_commits metadata
+  call -> streamed upload (PUT per patch) -> retry with request_state ->
+  verify -> pull via download URL -> tree-hash verification.
 
 Usage:
   python reference-harness.py --url http://127.0.0.1:8765 \
-      --secret <writer-token-secret> --repo org/app --workdir /path/to/clone
+      --secret <writer-token-secret> --repo org/app --workdir /path/to/clone \
+      [--branch main] [--base <sha-or-ref>]
 
-The workdir must be a git clone whose history matches the host branch
-(the demo commits one file change on top of the current HEAD).
+With --base, replays the existing commits <base>..HEAD; without it, creates
+one demo commit on top of the current HEAD first. The workdir must be a git
+clone whose base content matches the host branch tip (the tree hash is the
+content identity linking the two histories — host and client commit shas
+differ by design because the host re-authors).
+
+Capability URLs are credentials: single-use, short-lived, bound to token +
+repo + operation. Treat them like the bearer secret; never log them in full.
 """
 
 import argparse
 import hashlib
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import urllib.request
 import urllib.error
 
 
+def http_put(url, secret, fileobj):
+    """Stream a file object to a capability URL (data-plane upload).
+
+    http.client sends file objects in 8 KiB blocks and derives
+    Content-Length from the file size, so the broker's up-front oversize
+    rejection still applies and the file is never held in memory whole.
+    """
+    req = urllib.request.Request(
+        url, data=fileobj, method="PUT",
+        headers={"Authorization": "Bearer " + secret},
+    )
+    with urllib.request.urlopen(req) as res:
+        return res.status
+
+
+def http_get(url, secret):
+    """Download raw bytes from a capability URL (data-plane download)."""
+    req = urllib.request.Request(
+        url, headers={"Authorization": "Bearer " + secret})
+    with urllib.request.urlopen(req) as res:
+        return res.read(), res.headers
+
+
 class Broker:
+    """Minimal Streamable HTTP MCP client for the broker (metadata only)."""
+
     def __init__(self, url, secret):
         self.url = url.rstrip("/")
         self.secret = secret
@@ -51,6 +91,9 @@ class Broker:
             if session_id:
                 self.session = session_id
             body = res.read().decode()
+        if not body.strip():
+            # e.g. 202 Accepted with no content for notifications.
+            return {}
         # Streamable HTTP answers may be SSE; extract the data: payloads.
         if body.lstrip().startswith("data:") or "\ndata:" in body:
             for line in body.splitlines():
@@ -65,7 +108,7 @@ class Broker:
             "params": {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "reference-harness", "version": "0"},
+                "clientInfo": {"name": "git-broker-harness", "version": "1"},
             },
         }, session=False)
         self.next_id += 1
@@ -84,96 +127,111 @@ class Broker:
             raise RuntimeError(f"{tool} failed: {text}")
         return result.get("structuredContent", {})
 
-    def put(self, url, data):
-        req = urllib.request.Request(
-            url, data=data, method="PUT",
-            headers={"Authorization": "Bearer " + self.secret},
-        )
-        with urllib.request.urlopen(req) as res:
-            return res.status
+    def put(self, url, path):
+        """Stream the file at `path` to an upload capability URL."""
+        with open(path, "rb") as f:
+            return http_put(url, self.secret, f)
 
     def get(self, url):
-        req = urllib.request.Request(
-            url, headers={"Authorization": "Bearer " + self.secret})
-        with urllib.request.urlopen(req) as res:
-            return res.read(), res.headers
+        return http_get(url, self.secret)
 
 
-def git(workdir, *args, input=None):
+def git(workdir, *args):
     return subprocess.run(
-        ["git", *args], cwd=workdir, input=input,
+        ["git", *args], cwd=workdir,
         capture_output=True, check=True).stdout.decode()
 
 
-def git_bytes(workdir, *args):
-    """git with raw byte output (patches can contain binary payloads)."""
-    return subprocess.run(
-        ["git", *args], cwd=workdir,
-        capture_output=True, check=True).stdout
-
-
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--url", required=True)
-    ap.add_argument("--secret", required=True)
-    ap.add_argument("--repo", required=True)
-    ap.add_argument("--workdir", required=True)
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--url", required=True, help="broker base URL, e.g. http://127.0.0.1:8765")
+    ap.add_argument("--secret", required=True, help="broker token secret (bearer)")
+    ap.add_argument("--repo", required=True, help="broker repo ID, e.g. org/app")
+    ap.add_argument("--workdir", required=True, help="path to the client clone")
     ap.add_argument("--branch", default="main")
+    ap.add_argument("--base", help="replay the existing commits <base>..HEAD instead of creating a demo commit")
     args = ap.parse_args()
 
     broker = Broker(args.url, args.secret)
     broker.connect()
     print("connected; session:", broker.session)
 
-    # 1. verify current state (model sees shas only).
-    tree = git(args.workdir, "rev-parse", "HEAD^{tree}").strip()
+    # 1. Decide the local base: the user's --base, or a fresh demo commit
+    # on top of the current HEAD.
+    if args.base:
+        base_local = git(args.workdir, "rev-parse", args.base).strip()
+    else:
+        demo_file = os.path.join(args.workdir, "harness-demo.txt")
+        with open(demo_file, "w") as f:
+            f.write("written by the reference harness\n")
+        git(args.workdir, "add", "harness-demo.txt")
+        git(args.workdir, "commit", "-q", "-m", "harness demo commit")
+        base_local = git(args.workdir, "rev-parse", "HEAD~1").strip()
+
+    # 2. Verify the base content against the host branch. On match, the
+    # host head sha is the apply_commits base_sha.
+    base_tree = git(args.workdir, "rev-parse", base_local + "^{tree}").strip()
     v = broker.call("verify", {
         "repo": args.repo, "branch": args.branch,
-        "head_tree_sha": tree, "dirty": False,
+        "head_tree_sha": base_tree, "dirty": False,
     })
-    print("verify before work: match =", v.get("match"), "host head =", v["host"]["head_sha"])
+    print("verify base: match =", v.get("match"), "host head =", v["host"]["head_sha"])
+    if not v.get("match"):
+        sys.exit("base content does not match the host branch tip; nothing to apply")
     base_sha = v["host"]["head_sha"]
 
-    # 2. local work (the model's agent would do this; the demo does one
-    # commit touching one file).
-    with open(f"{args.workdir}/harness-demo.txt", "w") as f:
-        f.write("written by the reference harness\n")
-    git(args.workdir, "add", "harness-demo.txt")
-    git(args.workdir, "commit", "-q", "-m", "harness demo commit")
-    new_sha = git(args.workdir, "rev-parse", "HEAD").strip()
+    # 3. format-patch the range base..HEAD, one file per commit. Patch
+    # bytes stay on disk; only metadata (name/size/sha256/message) crosses
+    # the tool call.
+    with tempfile.TemporaryDirectory() as tmpdir:
+        git(args.workdir, "format-patch", "--binary", "-o", tmpdir,
+            base_local + "..HEAD")
+        patch_files = sorted(
+            os.path.join(tmpdir, n) for n in os.listdir(tmpdir)
+            if n.endswith(".patch"))
+        raw = git(args.workdir, "log", "--format=%B%x00", base_local + "..HEAD")
+        messages = [m.strip("\n") for m in raw.split("\x00") if m.strip()]
+        messages.reverse()  # git log is newest-first; patch files oldest-first
+        if len(patch_files) != len(messages):
+            sys.exit(f"patch/message count mismatch: {len(patch_files)} vs {len(messages)}")
+        if not patch_files:
+            sys.exit("no commits in range; nothing to apply")
+        commits = []
+        for path, msg in zip(patch_files, messages):
+            with open(path, "rb") as f:
+                data = f.read()
+            commits.append({
+                "message": msg,
+                "patch": {
+                    "name": os.path.basename(path),
+                    "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                },
+            })
 
-    # 3. format-patch -> metadata only. Patch bytes stay on disk.
-    # --binary so binary files survive; keep raw bytes (no decode/encode
-    # roundtrip, which would corrupt non-UTF-8 payloads).
-    patch_bytes = git_bytes(args.workdir, "format-patch", "-1", "--stdout", "--binary", new_sha)
-    patches = [patch_bytes]  # one entry per commit, indexed like the metadata
-    digest = hashlib.sha256(patch_bytes).hexdigest()
+        # 4. apply_commits metadata call -> upload_required.
+        req = broker.call("apply_commits", {
+            "repo": args.repo, "branch": args.branch, "base_sha": base_sha,
+            "commits": commits,
+        })
+        if req.get("status") != "upload_required":
+            raise RuntimeError(f"expected upload_required, got {req}")
+        print(f"upload_required for {len(commits)} commit(s); request_state:",
+              req["request_state"][:8] + "...")
 
-    # 4. apply_commits metadata call -> upload_required.
-    req = broker.call("apply_commits", {
-        "repo": args.repo, "branch": args.branch, "base_sha": base_sha,
-        "commits": [{
-            "message": "harness demo commit",
-            "patch": {"name": "harness-demo.diff", "size": len(patch_bytes), "sha256": digest},
-        }],
-    })
-    if req.get("status") != "upload_required":
-        raise RuntimeError(f"expected upload_required, got {req}")
-    print("upload_required; request_state:", req["request_state"][:8] + "...")
+        # 5. Stream each patch from disk to its own capability URL.
+        for u in req["uploads"]:
+            status = broker.put(u["url"], patch_files[u["patch_index"]])
+            print(f"uploaded patch {u['patch_index']} ({u['name']}): HTTP {status}")
 
-    # 5. harness streams each patch's bytes to its own capability URL.
-    for u in req["uploads"]:
-        data = patches[u["patch_index"]]
-        status = broker.put(u["url"], data)
-        print(f"uploaded patch {u['patch_index']} ({u['name']}): HTTP {status}")
+        # 6. Retry with request_state -> applied.
+        applied = broker.call("apply_commits", {
+            "repo": args.repo, "request_state": req["request_state"],
+        })
+        print("applied:", applied.get("applied"), "commits; host head:",
+              applied.get("head_sha"))
 
-    # 6. retry with request_state -> applied.
-    applied = broker.call("apply_commits", {
-        "repo": args.repo, "request_state": req["request_state"],
-    })
-    print("applied:", applied.get("applied"), "commits; host head:", applied.get("head_sha"))
-
-    # 7. verify again: tree hashes must match.
+    # 7. Verify again: tree hashes must match.
     new_tree = git(args.workdir, "rev-parse", "HEAD^{tree}").strip()
     v2 = broker.call("verify", {
         "repo": args.repo, "branch": args.branch,
@@ -183,7 +241,7 @@ def main():
     if not v2.get("match"):
         sys.exit("verification failed")
 
-    # 8. pull via download URL (no changes expected right after apply).
+    # 8. Pull via download URL (no changes expected right after apply).
     pull = broker.call("pull", {
         "repo": args.repo, "branch": args.branch, "base_sha": applied["head_sha"],
     })

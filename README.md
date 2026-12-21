@@ -7,22 +7,26 @@ The broker runs on a hardened host and holds the credentials (`~/.ssh`,
 Streamable HTTP with a per-token bearer credential, and the broker exposes
 only the operator-placed clones on disk, filtered per token + ACL.
 
-**Status:** token auth, repo discovery, `list_repos`, the full read tier
-(`status`, `log`, `diff`, `show_file`, `list_branches`, `fetch`, `verify`),
-the write tier (`apply_commits`, `push`, `pull`, `switch_branch`,
-`create_branch`), the merge tier (`create_pr`/`create_mr`, `update_pr`,
-`pr_status`, `approve_pr`, `merge_pr`), the forge extras (`ci_status`,
-`list_prs`, `pr_comments`, `add_pr_comment`), and the one-shot config editor
-(`git-broker-mcp config`) are implemented, all running through hardened
-subprocess executors. Repos may use sha1 or sha256 object formats
-(`git init --object-format=sha256`, git ≥ 2.29) — shas are treated as opaque
-strings everywhere. Bulk data — patches, file contents, full diffs — never
-flows through tool calls in either direction: tools carry metadata only and
-hand out single-use, short-lived capability URLs on a companion data plane,
-so the model's context stays small (see
-[docs/client-harness.md](docs/client-harness.md) for the client contract and
-a reference harness). See [docs/known-limitations.md](docs/known-limitations.md)
-for the deliberate limits.
+**Status:** token auth, repo discovery, `list_repos`, `link_repo` (per-project
+opt-in for agent clients), the full read tier (`status`, `log`, `diff`,
+`show_file`, `list_branches`, `fetch`, `verify`), the write tier
+(`apply_commits`, `push`, `pull`, `switch_branch`, `create_branch`), the merge
+tier (`create_pr`/`create_mr`, `update_pr`, `pr_status`, `approve_pr`,
+`merge_pr`), the forge extras (`ci_status`, `list_prs`, `pr_comments`,
+`add_pr_comment`), and the one-shot config editor (`git-broker-mcp config`)
+are implemented, all running through hardened subprocess executors. Repos may
+use sha1 or sha256 object formats (`git init --object-format=sha256`,
+git ≥ 2.29) — shas are treated as opaque strings everywhere. Bulk data —
+patches, file contents, full diffs — never flows through tool calls in either
+direction: tools carry metadata only and hand out single-use, short-lived
+capability URLs on a companion data plane, so the model's context stays small
+(see [docs/client-harness.md](docs/client-harness.md) for the client contract;
+the agent skill in [`skills/git-broker-client`](skills/git-broker-client/SKILL.md)
+ships the `put`/`get` transfer tool, and
+[`docs/reference-harness.py`](docs/reference-harness.py) is an operator
+validation loop). See
+[docs/known-limitations.md](docs/known-limitations.md) for the deliberate
+limits.
 
 ## Build
 
@@ -33,14 +37,63 @@ go build ./cmd/git-broker-mcp
 # or: go build -o git-broker-mcp.exe ./cmd/git-broker-mcp   (Windows)
 ```
 
-## Run
+## Getting started
+
+### 1. Create + provision the broker HOME
+
+Git subprocesses run with an **isolated, broker-owned `HOME`** — they
+deliberately cannot see your real home directory (see
+[Configuration](#configuration) for why a separate folder). Create and
+provision it **before** running the config editor, so the editor can prefill
+the host identity from it. Default location when `git.home_dir` is unset (a
+`home/` sibling of the default `config.json`):
+
+| OS | Default broker HOME |
+|---|---|
+| Windows | `%APPDATA%\git-broker-mcp\home` |
+| macOS | `~/Library/Application Support/git-broker-mcp/home` |
+| Linux | `~/.config/git-broker-mcp/home` (or `$XDG_CONFIG_HOME/git-broker-mcp/home`) |
 
 ```sh
-git-broker-mcp serve
+mkdir -p <broker-home>     # e.g. mkdir -p ~/.config/git-broker-mcp/home
 ```
 
-No flags needed: the config file defaults to a platform-native location in
-your user profile —
+Put what your setup needs inside (if you skip this, the broker auto-creates
+the directory mode `0700` on first start — but empty):
+
+- **`.gitconfig`** — with `[user] name` / `email` (the config editor prefills
+  `host_identity` from these in step 2) and, for HTTPS remotes, a
+  `credential` helper (e.g. `credential.helper store` plus a
+  `.git-credentials` file).
+- **`.ssh/`** — for SSH remotes: your key(s) and `known_hosts`
+  (e.g. `cp -r ~/.ssh <broker-home>/`).
+
+Skip the credential parts if your remotes need no authentication (local
+paths, public HTTPS reads) — the identity prefill then falls back to a
+placeholder you can edit in the editor. Optional: set `git.home_dir` in the
+config to point at a directory you control instead (must be an absolute
+path).
+
+Note: this provisioning applies to **git** only. The `gh`/`glab` CLIs used by
+the PR/MR tools inherit the host user's own CLI auth by default (override
+with `forge.gh_config_dir` / `forge.glab_config_dir`).
+
+Without provisioned credentials, fetches of authentication-requiring remotes
+fail closed (askpass exits 1, ssh `BatchMode`) rather than prompting or
+leaking the server's environment.
+
+### 2. Create the config: `git-broker-mcp config`
+
+```sh
+git-broker-mcp config            # one-shot browser editor; creates the file on save
+git-broker-mcp config --config-file /path/to/config.json --no-browser
+```
+
+`serve` refuses to start without a config file. The editor binds `127.0.0.1`
+on an ephemeral port, auto-opens your browser, and exits after you save. For
+a **new** config it prefills `host_identity` from the broker HOME's
+`.gitconfig` (step 1); existing configs are loaded as-is. The config file
+defaults to a platform-native location in your user profile:
 
 | OS | Default config path |
 |---|---|
@@ -48,14 +101,99 @@ your user profile —
 | macOS | `~/Library/Application Support/git-broker-mcp/config.json` |
 | Linux | `~/.config/git-broker-mcp/config.json` |
 
-Override with `--config-file <path>` if you keep it elsewhere — the flag only
-picks the path, it never creates the file. **If the config file does not
-exist yet**, run `git-broker-mcp config` (the one-shot browser editor) or
-create it by hand from the example below. On save the editor creates the
-file if it is missing or updates it if present. The config file is JSON. On
-POSIX it must be mode `0600` (the broker refuses to start otherwise:
-`chmod 600 config.json`). On Windows the user-profile location above keeps
-it out of other users' reach. Minimal example:
+See [Configuration](#configuration) below for the file format and
+[docs/configuration.md](docs/configuration.md) for the full field reference.
+
+### 3. Run the broker: `git-broker-mcp serve`
+
+```sh
+git-broker-mcp serve             # or just: git-broker-mcp   (serve is the default)
+git-broker-mcp serve --config-file /path/to/config.json
+```
+
+On POSIX the config file must be mode `0600` (the broker refuses to start
+otherwise: `chmod 600 config.json`). On Windows the user-profile location
+above keeps it out of other users' reach. If you skipped step 1, the first
+start creates an empty broker-owned `HOME` (mode `0700`) — provision it per
+step 1 and restart.
+
+### 4. Connect a client/agent
+
+Point your MCP client at the broker's Streamable HTTP endpoint
+(`http://<host>:8765/mcp` by default) with the token's bearer secret. Example
+project-level client config (`.mcp.json` / `mcpServers` format):
+
+```json
+{
+  "mcpServers": {
+    "git-broker": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": {
+        "Authorization": "Bearer ${GIT_BROKER_SECRET}"
+      }
+    }
+  }
+}
+```
+
+Set `GIT_BROKER_SECRET` in the client's environment to the token's `secret`
+from the config (many clients expand `${VAR}` in headers; otherwise paste the
+secret directly). The agent then calls `list_repos` to see its authorized
+repos. Every request is appended to the JSONL audit log.
+
+When clients reach the broker at a different address than `server.listen`
+(NAT, reverse proxy, wildcard listen), set `server.public_url` (e.g.
+`"http://192.168.56.1:8765"`): the single-use upload/download capability URLs
+handed to clients are built from it.
+
+### 5. Optional: install the agent skill
+
+```sh
+npx skills add giovdk21/git-broker-mcp
+```
+
+This installs the [`git-broker-client`](skills/git-broker-client/SKILL.md)
+skill (agentskills.io format) into your agent's skills directory. The skill
+teaches the agent the client contract: on the first git operation in a
+project it asks once whether to enable the broker for that project; on yes it
+calls `link_repo` and writes `.git-broker-mcp.local.json` (per-user link
+state — suggest gitignoring it), on no it records the opt-out. Bulk transfers
+(patches, file contents) go through the skill's bundled
+`scripts/harness.py` `put`/`get` tool (stdlib-only Python, Windows/macOS/Linux).
+
+### 6. Optional: validate your setup
+
+[`docs/reference-harness.py`](docs/reference-harness.py) is a stdlib-only
+Python smoke test that runs the full client loop against your running broker
+(verify → format-patch → `apply_commits` metadata call → streamed upload →
+retry → verify → pull), so you can confirm auth, the broker HOME
+provisioning, and the data plane all work before handing the broker to an
+agent. It is also the fastest way to debug broker errors later: if the loop
+passes, your setup is fine and the problem is in how a client drives the
+tools.
+
+**Run it against a disposable repo or a throwaway branch, never a real
+project branch** — the loop applies commits to the host branch and creates a
+local demo commit. It needs a write-tier token and a client clone whose
+content matches the host branch tip:
+
+```sh
+# create a throwaway branch on the host first (e.g. via the broker's
+# create_branch tool or git directly in the host clone), then:
+python docs/reference-harness.py --url http://127.0.0.1:8765 \
+    --secret <writer-token-secret> --repo org/app \
+    --workdir /path/to/client-clone --branch harness-smoke
+# afterwards, delete the harness-smoke branch on the host
+```
+
+Pass `--base <sha-or-ref>` to replay an existing commit range `<base>..HEAD`
+instead of creating a demo commit. Most users can skip this step — it is
+meant for initial-setup confidence and troubleshooting.
+
+## Configuration
+
+The config file is JSON. Minimal example:
 
 ```json
 {
@@ -73,21 +211,13 @@ it out of other users' reach. Minimal example:
 ```
 
 Repo identity (`org/app`) and forge (github/gitlab/none) are derived from each
-clone's `origin` URL. Clients connect to `http://<host>:8765/mcp` with
-`Authorization: Bearer <secret>` and call `list_repos` to see their authorized
-repos. Every request is appended to the JSONL audit log.
-
-When clients reach the broker at a different address than `server.listen`
-(NAT, reverse proxy, wildcard listen), set `server.public_url` (e.g.
-`"http://192.168.56.1:8765"`): the single-use upload/download capability URLs
-handed to clients are built from it.
+clone's `origin` URL. The full field reference — every field with its default,
+including the optional `git.*` and `forge.*` tuning sections — lives in
+[docs/configuration.md](docs/configuration.md). The config editor manages
+every field except `forge_overrides` and `forge.*_config_dir`, which it
+preserves untouched.
 
 ### Config editor (`git-broker-mcp config`)
-
-```sh
-git-broker-mcp config            # edits the default path above
-git-broker-mcp config --config-file /path/to/config.json --no-browser
-```
 
 A one-shot local web editor — no resident admin server, no auth system:
 
@@ -109,22 +239,8 @@ A one-shot local web editor — no resident admin server, no auth system:
   `scan.max_depth`/`exclude`, and the `git.*`/`forge.*` tuning fields.
 - **Save** validates, writes atomically (temp file → mode `0600` → rename),
   appends a `config_save` event to the audit log, prints
-  "saved, restart the broker to apply", and exits. Fields the editor does not
-  manage (e.g. `forge_overrides`) are preserved untouched. Hot-reload is
-  deliberately not a thing: restart `serve` to apply.
-
-An optional `git` section tunes the subprocess executor (all fields optional,
-defaults shown):
-
-```json
-"git": {
-  "binary": "C:/tools/git/bin/git.exe",
-  "home_dir": "C:/broker/home",
-  "timeout_seconds": 30,
-  "fetch_timeout_seconds": 120,
-  "fetch_throttle_seconds": 30
-}
-```
+  "saved, restart the broker to apply", and exits. Hot-reload is deliberately
+  not a thing: restart `serve` to apply.
 
 All git commands run with direct argv (never a shell), an isolated whitelist
 environment (broker-owned `HOME`, `GIT_TERMINAL_PROMPT=0`, askpass disabled,
@@ -132,87 +248,40 @@ ssh `BatchMode`), per-command timeouts that kill the whole process tree, and a
 per-repo mutex. `fetch` is rate-limited per repo; throttled calls return
 cached state.
 
-An optional `forge` section tunes the merge-tier forge CLIs (`gh` for GitHub
-repos, `glab` for GitLab repos — routed host-side from each clone's origin;
-all fields optional, defaults shown). **The CLIs are auto-discovered**: with
-no `gh_binary`/`glab_binary` set, the broker resolves them from `PATH` at
-startup (logging what it found) and advertises availability per repo in
-`list_repos` (`forge_cli` + `forge_cli_available`), so clients know whether
-merge-tier tools can work for a repo of the matching forge before calling.
-Discovery is a startup snapshot — installing a CLI mid-run needs a restart.
+The merge-tier forge CLIs (`gh` for GitHub repos, `glab` for GitLab repos —
+routed host-side from each clone's origin) are **auto-discovered** from
+`PATH` at startup and advertised per repo in `list_repos` (`forge_cli` +
+`forge_cli_available`). They run with the same hardening as git, plus prompt
+suppression and the origin host (`GH_HOST` / `GITLAB_HOST`); auth is inherited
+from the host CLIs' standard config dirs (override with
+`forge.gh_config_dir` / `forge.glab_config_dir`). See
+[docs/configuration.md](docs/configuration.md) for the tuning fields.
 
-```json
-"forge": {
-  "gh_binary": "C:/tools/gh/bin/gh.exe",
-  "glab_binary": "C:/tools/glab/bin/glab.exe",
-  "gh_config_dir": "C:/Users/me/AppData/Roaming/gh",
-  "glab_config_dir": "C:/Users/me/AppData/Roaming/glab-cli",
-  "merge_method": "merge",
-  "delete_branch": false,
-  "timeout_seconds": 60
-}
-```
+**The broker-owned HOME — why a separate folder.** Git subprocesses run with
+an isolated, broker-owned `HOME` (default: a `home/` sibling of `config.json`,
+provisioned in *Getting started* step 1; override with `git.home_dir`).
+Keeping it separate from your real home directory buys:
 
-The forge CLIs run with the same hardening as git (direct argv, isolated
-environment, null stdin, timeouts), plus deliberate additions: their
-credential config dir, prompt suppression (`GH_PROMPT_DISABLED` /
-`GLAB_NO_PROMPT`), and the origin host (`GH_HOST` / `GITLAB_HOST`) so
-self-hosted forges resolve deterministically. **Auth is inherited from the
-host CLIs**: by default the broker user's standard per-CLI config directory
-is passed through, so an already-authenticated `gh`/`glab` on the host just
-works; point `gh_config_dir`/`glab_config_dir` at a provisioned directory to
-use a dedicated credential instead. An auth preflight (`gh/glab auth status`)
-runs once per CLI+host and fails fast with an operator-actionable error —
-tool calls never hang on a prompt. Forge-side permission failures (the host
-credential lacks the scope for the operation, e.g. it can read the repo but
-not CI status) are reported as `forge_denied`, distinct from broker ACL
-denials. ACL mapping: `ci_status`, `list_prs`, `pr_comments` need the read
-tier; `add_pr_comment` needs read+write; the PR/MR lifecycle tools need
-read+write+merge. Comment bodies and check names are third-party content —
-tool descriptions mark them as untrusted data.
+- **No credential leakage** — subprocesses cannot see your real `~/.ssh`,
+  `~/.gitconfig`, or any other home-directory secrets, only what you
+  deliberately provision into the broker HOME.
+- **Fail-closed auth** — a no-op askpass (exits 1), `ssh -oBatchMode=yes`,
+  and `GIT_TERMINAL_PROMPT=0` mean git never prompts and never blocks;
+  missing credentials fail with an error instead of hanging or leaking the
+  server's environment.
+- **No hooks ever run** — mutating commands point `core.hooksPath` at an
+  empty `no-hooks/` directory, so hooks from your gitconfig or a clone never
+  execute inside broker-driven operations.
+- **Whitelist environment only** — children get `PATH`, the broker `HOME`,
+  `LC_ALL=C`, and non-interactive git settings, never the server's full
+  environment.
+- **One deliberate place for identity + credentials** — the broker HOME's
+  `.gitconfig` supplies both the `host_identity` prefill (new configs) and
+  HTTPS credentials; `.ssh/` supplies SSH keys. Host-side commits are
+  authored under `host_identity`.
 
-**Credentials.** The isolated `HOME` means git subprocesses deliberately
-cannot see your real home directory — so `fetch` (and the future write tools)
-can only authenticate if you provision the broker's credentials into the
-broker-owned `HOME`. By default that is `<user-cache-dir>/git-broker-mcp/home`;
-set `git.home_dir` to point at a directory you control instead. Into that
-directory place what your remotes need, e.g. `.ssh/` (keys plus
-`known_hosts`) for SSH remotes, or a `.gitconfig` with a `credential` helper
-for HTTPS remotes. Without provisioned credentials, fetches of
-authentication-requiring remotes fail closed (askpass exits 1, ssh
-`BatchMode`) rather than prompting or leaking the server's environment.
-
-## Configuration reference
-
-Every field, with its default when omitted. Unknown fields are rejected.
-
-| Field | Default | Notes |
-|---|---|---|
-| `server.listen` | required | `host:port`, e.g. `"127.0.0.1:8765"` |
-| `server.endpoint` | required | MCP path, e.g. `"/mcp"` |
-| `server.allowed_origins` | none | Origin allowlist for browser clients; empty = no Origin check |
-| `server.public_url` | derived from `listen` | Base URL for data-plane capability URLs; wildcards fall back to `127.0.0.1` with a warning |
-| `scan.roots` | required | Directories scanned for clones (must exist) |
-| `scan.max_depth` | `0` | Directory depth below each root; the editor defaults new configs to `3` |
-| `scan.exclude` | none | Glob list, e.g. `"**/node_modules/**"` |
-| `forge_overrides` | none | Map of lowercased origin hostname → `"github"`/`"gitlab"`/`"none"`; wins over heuristics (self-hosted forges) |
-| `host_identity.name` / `.email` | required | Git author identity for host-side commits |
-| `tokens.<id>.secret` | required | Bearer credential, ≥ 16 chars; `<id>` is the audit-log identity |
-| `tokens.<id>.repos` | required | Map of repo ID → `"read"` / `"read+write"` / `"read+write+merge"`; must be non-empty |
-| `tokens.<id>.push.allow` | all branches | Glob list of branches a write token may push |
-| `tokens.<id>.push.deny` | `["main", "master"]` | Protected branches; explicit `[]` protects nothing |
-| `tokens.<id>.push.force_push` | `false` | Allow force-push (still subject to allow/deny) |
-| `audit.path` | required | JSONL audit log path (parent dirs created, mode `0600`) |
-| `git.binary` | PATH lookup | Absolute path override; `.exe` suffix auto-tried on Windows |
-| `git.home_dir` | `<user-cache-dir>/git-broker-mcp/home` | Broker-owned `HOME` for git subprocesses — provision credentials here |
-| `git.timeout_seconds` | `30` | Per-command timeout |
-| `git.fetch_timeout_seconds` | `120` | Fetch timeout |
-| `git.fetch_throttle_seconds` | `30` | Min interval between fetches of one repo |
-| `forge.gh_binary` / `forge.glab_binary` | PATH lookup (auto-discovered) | Absolute path overrides |
-| `forge.gh_config_dir` / `forge.glab_config_dir` | broker user's standard per-CLI dir | Credential config passed to the CLIs (host auth inherited) |
-| `forge.merge_method` | `"merge"` | Default for `merge_pr`: `merge`/`squash`/`rebase` |
-| `forge.delete_branch` | `false` | Default for `merge_pr`'s delete_branch |
-| `forge.timeout_seconds` | `60` | Per-command forge CLI timeout |
+Without provisioned credentials, fetches of authentication-requiring remotes
+fail closed rather than prompting.
 
 ## Audit log
 
