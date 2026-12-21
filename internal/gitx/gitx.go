@@ -30,8 +30,11 @@ package gitx
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"os/exec"
@@ -310,11 +313,23 @@ func (e *Executor) RunExternal(ctx context.Context, dir string, timeout time.Dur
 	return e.run(ctx, dir, timeout, bin, nil, MaxCaptureBytes, env, args...)
 }
 
-// run executes one command with the isolated environment and a timeout.
-// Cancellation kills the whole process tree (see kill_unix.go /
-// kill_windows.go), not just the direct child: git spawns ssh, remote
-// helpers, and hooks that would otherwise survive a timeout.
+// run executes one command with the isolated environment and a timeout,
+// capturing stdout in memory up to captureLimit bytes. Cancellation kills
+// the whole process tree (see kill_unix.go / kill_windows.go), not just the
+// direct child: git spawns ssh, remote helpers, and hooks that would
+// otherwise survive a timeout.
 func (e *Executor) run(ctx context.Context, dir string, timeout time.Duration, bin string, stdin io.Reader, captureLimit int64, env []string, args ...string) (Result, error) {
+	out := &capWriter{limit: int(captureLimit)}
+	res, err := e.runWriter(ctx, dir, timeout, bin, stdin, env, out, args...)
+	res.Stdout = out.buf.String()
+	res.Truncated = out.truncated
+	return res, err
+}
+
+// runWriter is run with stdout directed to an arbitrary writer (the memory
+// capWriter above, or a disk-spooling writer for large outputs). Result
+// .Stdout and .Truncated are left for the caller's writer to report.
+func (e *Executor) runWriter(ctx context.Context, dir string, timeout time.Duration, bin string, stdin io.Reader, env []string, stdout io.Writer, args ...string) (Result, error) {
 	var res Result
 	if timeout <= 0 {
 		timeout = e.Timeout
@@ -326,9 +341,8 @@ func (e *Executor) run(ctx context.Context, dir string, timeout time.Duration, b
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdin = stdin // nil → null device: git never reads stdin unless explicitly fed
-	out := &capWriter{limit: int(captureLimit)}
 	errBuf := &capWriter{limit: maxStderr}
-	cmd.Stdout = out
+	cmd.Stdout = stdout
 	cmd.Stderr = errBuf
 	setProcAttr(cmd)
 
@@ -349,9 +363,7 @@ func (e *Executor) run(ctx context.Context, dir string, timeout time.Duration, b
 		killTree(cmd)
 		runErr = <-done
 	}
-	res.Stdout = out.buf.String()
 	res.Stderr = errBuf.buf.String()
-	res.Truncated = out.truncated
 
 	if ctx.Err() == context.DeadlineExceeded {
 		return res, &Error{
@@ -384,6 +396,68 @@ func (e *Executor) run(ctx context.Context, dir string, timeout time.Duration, b
 		}
 	}
 	return res, nil
+}
+
+// spoolWriter streams command stdout to a file up to limit bytes, computing
+// sha256 during the write, and records overflow instead of buffering in
+// memory.
+type spoolWriter struct {
+	f         *os.File
+	h         hash.Hash
+	limit     int64
+	n         int64
+	truncated bool
+}
+
+func (w *spoolWriter) Write(p []byte) (int, error) {
+	if w.n+int64(len(p)) > w.limit {
+		w.truncated = true
+		if room := w.limit - w.n; room > 0 {
+			if _, err := w.f.Write(p[:room]); err != nil {
+				return 0, err
+			}
+			w.h.Write(p[:room])
+			w.n += room
+		}
+		return len(p), nil
+	}
+	if _, err := w.f.Write(p); err != nil {
+		return 0, err
+	}
+	w.h.Write(p)
+	w.n += int64(len(p))
+	return len(p), nil
+}
+
+// GitToFile runs a git command in dir streaming stdout to path (created
+// 0600, removed on command failure), capped at limit bytes, computing
+// sha256 during the write. Use for outputs too large to buffer in memory
+// (e.g. git archive); the caller owns the file on success and must remove
+// it when done. Returns the bytes written, the sha256 hex, and whether the
+// output exceeded the cap (callers map that to their own too_large error).
+func (e *Executor) GitToFile(ctx context.Context, dir string, timeout time.Duration, limit int64, path string, args ...string) (n int64, sha256hex string, truncated bool, err error) {
+	if limit <= 0 {
+		limit = MaxCaptureBytes
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return 0, "", false, &Error{Code: CodeGitError, Message: fmt.Sprintf("create spool file: %v", err)}
+	}
+	defer func() {
+		f.Close()
+		if err != nil {
+			os.Remove(path)
+		}
+	}()
+	w := &spoolWriter{f: f, h: sha256.New(), limit: limit}
+	if _, runErr := e.runWriter(ctx, dir, timeout, e.gitPath, e.stdin, e.env, w, args...); runErr != nil {
+		err = runErr
+		return 0, "", false, err
+	}
+	if err = f.Close(); err != nil {
+		return 0, "", false, &Error{Code: CodeGitError, Message: fmt.Sprintf("close spool file: %v", err)}
+	}
+	return w.n, hex.EncodeToString(w.h.Sum(nil)), w.truncated, nil
 }
 
 // clip truncates s to at most n bytes on a UTF-8 boundary.

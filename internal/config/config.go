@@ -55,6 +55,7 @@ type Config struct {
 	Audit          AuditConfig       `json:"audit"`
 	Git            GitConfig         `json:"git,omitempty"`
 	Forge          ForgeConfig       `json:"forge,omitempty"`
+	Archive        ArchiveConfig     `json:"archive,omitempty"`
 }
 
 // ServerConfig configures the MCP HTTP listener.
@@ -207,6 +208,58 @@ type ForgeConfig struct {
 
 // DefaultForgeTimeout is the forge CLI per-command timeout when unconfigured.
 const DefaultForgeTimeout = 60 * time.Second
+
+// ArchiveConfig configures archive transfer caps. One set is shared by the
+// phase 7 bootstrap archive UPLOAD and the clone archive DOWNLOAD. All
+// fields are in MB (operators think in MB, not bytes); zero or omitted means
+// the default applies. Caps bound disk usage, not memory: extraction and
+// transfer stream, but a small compressed archive can expand to many GB
+// (decompression bomb) from an untrusted client, filling a shared host disk.
+type ArchiveConfig struct {
+	// UploadMaxMB caps the compressed archive size — both for client
+	// uploads (bootstrap_import declares its size against this cap) and
+	// for broker-generated downloads (clone refuses to generate an
+	// archive larger than this).
+	UploadMaxMB int `json:"upload_max_mb,omitempty"`
+	// FileMaxMB caps one extracted file's expanded size.
+	FileMaxMB int `json:"file_max_mb,omitempty"`
+	// TotalMaxMB caps the total expanded size of one extraction.
+	TotalMaxMB int `json:"total_max_mb,omitempty"`
+}
+
+// Archive cap defaults when the config fields are omitted.
+const (
+	DefaultArchiveUploadMaxMB = 128
+	DefaultArchiveFileMaxMB   = 64
+	DefaultArchiveTotalMaxMB  = 512
+)
+
+// UploadMaxBytes returns the compressed archive cap in bytes.
+func (a ArchiveConfig) UploadMaxBytes() int64 {
+	mb := a.UploadMaxMB
+	if mb <= 0 {
+		mb = DefaultArchiveUploadMaxMB
+	}
+	return int64(mb) << 20
+}
+
+// FileMaxBytes returns the per-file expanded cap in bytes.
+func (a ArchiveConfig) FileMaxBytes() int64 {
+	mb := a.FileMaxMB
+	if mb <= 0 {
+		mb = DefaultArchiveFileMaxMB
+	}
+	return int64(mb) << 20
+}
+
+// TotalMaxBytes returns the total expanded cap in bytes.
+func (a ArchiveConfig) TotalMaxBytes() int64 {
+	mb := a.TotalMaxMB
+	if mb <= 0 {
+		mb = DefaultArchiveTotalMaxMB
+	}
+	return int64(mb) << 20
+}
 
 // Timeout returns the configured forge CLI timeout or the default.
 func (f ForgeConfig) Timeout() time.Duration {
@@ -406,6 +459,18 @@ func Validate(cfg *Config) error {
 	}
 	if cfg.Forge.TimeoutSeconds < 0 {
 		add("forge.timeout_seconds must be >= 0 (0 means the default applies)")
+	}
+
+	// archive transfer caps (phase 7 bootstrap upload + clone download
+	// share one set)
+	for name, v := range map[string]int{
+		"upload_max_mb": cfg.Archive.UploadMaxMB,
+		"file_max_mb":   cfg.Archive.FileMaxMB,
+		"total_max_mb":  cfg.Archive.TotalMaxMB,
+	} {
+		if v < 0 {
+			add("archive.%s must be >= 0 (0 means the default applies)", name)
+		}
 	}
 
 	if len(errs) > 0 {

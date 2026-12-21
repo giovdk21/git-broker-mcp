@@ -359,3 +359,36 @@ func TestWindowsPathJSONRoundTrip(t *testing.T) {
 		t.Errorf("forward-slash roots round-trip = %q", back.Scan.Roots)
 	}
 }
+
+// TestArchiveConfigCaps checks the MB config fields resolve to byte caps
+// with defaults applied, and that negative values fail validation.
+func TestArchiveConfigCaps(t *testing.T) {
+	var zero ArchiveConfig
+	if zero.UploadMaxBytes() != 128<<20 || zero.FileMaxBytes() != 64<<20 || zero.TotalMaxBytes() != 512<<20 {
+		t.Errorf("defaults = %d/%d/%d", zero.UploadMaxBytes(), zero.FileMaxBytes(), zero.TotalMaxBytes())
+	}
+	custom := ArchiveConfig{UploadMaxMB: 1, FileMaxMB: 2, TotalMaxMB: 3}
+	if custom.UploadMaxBytes() != 1<<20 || custom.FileMaxBytes() != 2<<20 || custom.TotalMaxBytes() != 3<<20 {
+		t.Errorf("custom = %d/%d/%d", custom.UploadMaxBytes(), custom.FileMaxBytes(), custom.TotalMaxBytes())
+	}
+	cfg := validConfig(t)
+	cfg.Archive.UploadMaxMB = -1
+	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "archive.upload_max_mb") {
+		t.Errorf("expected archive.upload_max_mb validation error, got %v", err)
+	}
+}
+
+// TestLoadArchiveSection checks the archive section round-trips through
+// save + load.
+func TestLoadArchiveSection(t *testing.T) {
+	cfg := validConfig(t)
+	cfg.Archive = ArchiveConfig{UploadMaxMB: 256, FileMaxMB: 32, TotalMaxMB: 1024}
+	path := writeConfigFile(t, cfg)
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.Archive.UploadMaxMB != 256 || loaded.Archive.FileMaxMB != 32 || loaded.Archive.TotalMaxMB != 1024 {
+		t.Errorf("archive = %+v", loaded.Archive)
+	}
+}

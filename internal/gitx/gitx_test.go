@@ -1,7 +1,10 @@
 package gitx
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -435,5 +438,62 @@ func TestStdinNullUnlessFed(t *testing.T) {
 	}
 	if res.Stdout != "hello-stdin" {
 		t.Errorf("echo-stdin stdout = %q, want %q", res.Stdout, "hello-stdin")
+	}
+}
+
+// TestGitToFile checks the disk-spooled capture: stdout lands in the file
+// (mode 0600 on POSIX), the returned byte count and sha256 match the
+// content, truncation is reported against a tiny cap, and command failure
+// removes the spool file.
+func TestGitToFile(t *testing.T) {
+	ex := newTestExecutor(t)
+	dir := t.TempDir()
+	initRepo(t, dir)
+
+	// Happy path: git archive streams to the spool file.
+	path := filepath.Join(t.TempDir(), "dl-spool-test")
+	n, sum, truncated, err := ex.GitToFile(context.Background(), dir, ex.Timeout, 1<<20, path, "archive", "--format=tar", "HEAD")
+	if err != nil {
+		t.Fatalf("GitToFile: %v", err)
+	}
+	if truncated {
+		t.Fatal("unexpected truncation under a 1 MiB cap")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read spool: %v", err)
+	}
+	if int64(len(data)) != n {
+		t.Errorf("n = %d, file has %d bytes", n, len(data))
+	}
+	h := sha256.Sum256(data)
+	if hex.EncodeToString(h[:]) != sum {
+		t.Errorf("sha256 mismatch: file %x, returned %s", h, sum)
+	}
+	if len(data) == 0 || !bytes.Contains(data, []byte("file.txt")) {
+		t.Errorf("archive missing the file.txt entry")
+	}
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Stat(path); err == nil && fi.Mode().Perm() != 0o600 {
+			t.Errorf("spool mode = %o, want 600", fi.Mode().Perm())
+		}
+	}
+
+	// Truncation: a 1-byte cap reports truncated and keeps the partial file.
+	path2 := filepath.Join(t.TempDir(), "dl-spool-trunc")
+	if _, _, truncated, err = ex.GitToFile(context.Background(), dir, ex.Timeout, 1, path2, "archive", "--format=tar", "HEAD"); err != nil {
+		t.Fatalf("GitToFile (trunc): %v", err)
+	}
+	if !truncated {
+		t.Error("expected truncated=true with a 1-byte cap")
+	}
+
+	// Command failure removes the spool file.
+	path3 := filepath.Join(t.TempDir(), "dl-spool-fail")
+	if _, _, _, err = ex.GitToFile(context.Background(), dir, ex.Timeout, 1<<20, path3, "archive", "--format=bogus", "HEAD"); err == nil {
+		t.Fatal("expected error for bogus archive format")
+	}
+	if _, statErr := os.Stat(path3); !os.IsNotExist(statErr) {
+		t.Errorf("spool file should be removed on failure, stat err = %v", statErr)
 	}
 }

@@ -333,10 +333,50 @@ func randomToken() (string, error) {
 // per patch. The client streams each patch to its URL, then retries the tool
 // call with the returned request state.
 func (s *Store) BeginUpload(tokenID, repo, branch, baseSHA string, allowNonempty bool, commits []CommitMeta) (state string, instructions []UploadInstruction, err error) {
+	pend := &PendingUpload{
+		TokenID:       tokenID,
+		Repo:          repo,
+		Branch:        branch,
+		BaseSHA:       baseSHA,
+		AllowNonempty: allowNonempty,
+		Commits:       commits,
+	}
+	metas := make([]PatchMeta, len(commits))
+	for i := range commits {
+		metas[i] = commits[i].Patch
+	}
+	return s.beginUpload(tokenID, repo, "apply_commits", pend, metas)
+}
+
+// BeginArchiveUpload creates a pending single-artifact upload request for an
+// archive operation (e.g. bootstrap_import): one upload capability whose
+// declared metadata is the archive's size + sha256. The message and branch
+// ride along in the pending request for the retry. The client streams the
+// archive to the URL, then retries the tool call with the request state.
+func (s *Store) BeginArchiveUpload(tokenID, repo, op, branch, message string, allowNonempty bool, meta PatchMeta) (state string, instr UploadInstruction, err error) {
+	pend := &PendingUpload{
+		TokenID:       tokenID,
+		Repo:          repo,
+		Branch:        branch,
+		AllowNonempty: allowNonempty,
+		Commits:       []CommitMeta{{Message: message, Patch: meta}},
+	}
+	state, instructions, err := s.beginUpload(tokenID, repo, op, pend, []PatchMeta{meta})
+	if err != nil {
+		return "", UploadInstruction{}, err
+	}
+	return state, instructions[0], nil
+}
+
+// beginUpload creates the pending request and one upload capability per
+// declared artifact, enforcing the aggregate quotas.
+func (s *Store) beginUpload(tokenID, repo, op string, pend *PendingUpload, metas []PatchMeta) (state string, instructions []UploadInstruction, err error) {
 	state, err = randomToken()
 	if err != nil {
 		return "", nil, err
 	}
+	pend.State = state
+	pend.Expires = s.now().Add(s.uploadTTL)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Aggregate quotas: bound outstanding pending requests per token and
@@ -351,20 +391,10 @@ func (s *Store) BeginUpload(tokenID, repo, branch, baseSHA string, allowNonempty
 	if pendingForToken >= maxPendingPerToken {
 		return "", nil, fmt.Errorf("too many outstanding upload requests for this token (%d); complete or let them expire first", pendingForToken)
 	}
-	if len(s.caps)+len(commits) > maxTotalCaps {
+	if len(s.caps)+len(metas) > maxTotalCaps {
 		return "", nil, fmt.Errorf("data plane capability limit reached (%d); try again shortly", maxTotalCaps)
 	}
-	pend := &PendingUpload{
-		State:         state,
-		TokenID:       tokenID,
-		Repo:          repo,
-		Branch:        branch,
-		BaseSHA:       baseSHA,
-		AllowNonempty: allowNonempty,
-		Commits:       commits,
-		Expires:       s.now().Add(s.uploadTTL),
-	}
-	for i := range commits {
+	for i, meta := range metas {
 		tok, err := randomToken()
 		if err != nil {
 			return "", nil, err
@@ -374,12 +404,12 @@ func (s *Store) BeginUpload(tokenID, repo, branch, baseSHA string, allowNonempty
 			Kind:         KindUpload,
 			TokenID:      tokenID,
 			Repo:         repo,
-			Op:           "apply_commits",
+			Op:           op,
 			Expires:      pend.Expires,
 			RequestState: state,
 			PatchIndex:   i,
-			DeclaredSize: commits[i].Patch.Size,
-			DeclaredSHA:  strings.ToLower(commits[i].Patch.SHA256),
+			DeclaredSize: meta.Size,
+			DeclaredSHA:  strings.ToLower(meta.SHA256),
 		}
 		s.caps[tok] = cap
 		pend.Caps = append(pend.Caps, cap)
@@ -440,6 +470,61 @@ func (s *Store) CompleteUpload(tokenID, repo, state string) (*PendingUpload, [][
 	return pend, patches, nil
 }
 
+// CompleteUploadArtifact consumes a single-artifact pending request (e.g. an
+// archive upload), verifying the artifact's size and sha256 by streaming the
+// file rather than buffering it, and returns the pending metadata plus the
+// artifact path. The caller owns the file and must remove it when done. Any
+// failure consumes the pending request: the client re-submits metadata for
+// fresh upload URLs.
+func (s *Store) CompleteUploadArtifact(tokenID, repo, state string) (*PendingUpload, string, error) {
+	s.mu.Lock()
+	pend, ok := s.pending[state]
+	if !ok || pend.TokenID != tokenID || pend.Repo != repo {
+		s.mu.Unlock()
+		return nil, "", fmt.Errorf("unknown request_state (expired, already consumed, or bound to a different token/repo)")
+	}
+	if s.now().After(pend.Expires) {
+		s.mu.Unlock()
+		s.invalidatePending(state)
+		return nil, "", fmt.Errorf("request_state expired; re-submit metadata for fresh upload URLs")
+	}
+	if len(pend.Caps) != 1 {
+		s.mu.Unlock()
+		return nil, "", fmt.Errorf("request_state is not a single-artifact upload")
+	}
+	cap := pend.Caps[0]
+	if !cap.Used || cap.filePath == "" {
+		s.mu.Unlock()
+		return nil, "", fmt.Errorf("artifact has not been uploaded yet")
+	}
+	path := cap.filePath
+	declaredSize, declaredSHA := cap.DeclaredSize, cap.DeclaredSHA
+	// Consume the pending request and its capabilities.
+	delete(s.pending, state)
+	for _, c := range pend.Caps {
+		delete(s.caps, c.Token)
+	}
+	s.mu.Unlock()
+
+	f, err := os.Open(path)
+	if err != nil {
+		os.Remove(path)
+		return nil, "", fmt.Errorf("read uploaded artifact: %w", err)
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(h, f)
+	f.Close()
+	if copyErr != nil {
+		os.Remove(path)
+		return nil, "", fmt.Errorf("read uploaded artifact: %w", copyErr)
+	}
+	if n != declaredSize || hex.EncodeToString(h.Sum(nil)) != declaredSHA {
+		os.Remove(path)
+		return nil, "", fmt.Errorf("digest or size mismatch against declared metadata; re-submit for fresh upload URLs")
+	}
+	return pend, path, nil
+}
+
 // BeginDownload stores generated content and returns a single-use download
 // capability for it. Content is generated by the caller under the per-repo
 // mutex, before this is called.
@@ -453,15 +538,50 @@ func (s *Store) BeginDownload(tokenID, repo, op string, content []byte) (*Downlo
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		return nil, fmt.Errorf("dataplane: write download artifact: %w", err)
 	}
+	instr, err := s.finishDownload(tokenID, repo, op, path, int64(len(content)), hex.EncodeToString(sum[:]), tok)
+	if err != nil {
+		os.Remove(path) // the artifact was written before registration; do not leak it
+		return nil, err
+	}
+	return instr, nil
+}
+
+// BeginDownloadFile registers an existing file as a single-use download
+// artifact, renaming it to the capability's name. Use for content too large
+// to buffer in memory: the caller spools it to a file inside the store's
+// artifact dir (e.g. via gitx Executor.GitToFile with a dl-* name, so the
+// startup orphan sweep reaps it after a crash), computing size and sha256
+// during the write, then registers it here. On any error the caller still
+// owns the file at its original path and must remove it.
+func (s *Store) BeginDownloadFile(tokenID, repo, op, path string, size int64, sha256hex string) (*DownloadInstruction, error) {
+	tok, err := randomToken()
+	if err != nil {
+		return nil, err
+	}
+	final := filepath.Join(s.dir, "dl-"+tok)
+	if err := os.Rename(path, final); err != nil {
+		return nil, fmt.Errorf("dataplane: register download artifact: %w", err)
+	}
+	instr, err := s.finishDownload(tokenID, repo, op, final, size, sha256hex, tok)
+	if err != nil {
+		os.Remove(final)
+		return nil, err
+	}
+	return instr, nil
+}
+
+// finishDownload registers path (already named dl-<tok>) as a single-use
+// download capability: it revokes any earlier unused download for the same
+// token+repo+operation (removing its artifact too, so repeated calls cannot
+// accumulate artifacts within the TTL) and enforces the aggregate capability
+// quota.
+func (s *Store) finishDownload(tokenID, repo, op, path string, size int64, sha256hex, tok string) (*DownloadInstruction, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// Keep at most one outstanding download per token+repo+operation:
-	// revoke any earlier unused ones (their artifact files are removed
-	// too), so repeated calls cannot accumulate artifacts within the TTL.
 	var stale []string
-	for tok, c := range s.caps {
+	for t, c := range s.caps {
 		if c.Kind == KindDownload && !c.Used && c.TokenID == tokenID && c.Repo == repo && c.Op == op {
-			delete(s.caps, tok)
+			delete(s.caps, t)
 			if c.filePath != "" {
 				stale = append(stale, c.filePath)
 			}
@@ -471,7 +591,6 @@ func (s *Store) BeginDownload(tokenID, repo, op string, content []byte) (*Downlo
 		os.Remove(p)
 	}
 	if len(s.caps) >= maxTotalCaps {
-		os.Remove(path) // the artifact was written before the lock; do not leak it
 		return nil, fmt.Errorf("data plane capability limit reached (%d); try again shortly", maxTotalCaps)
 	}
 	cap := &Capability{
@@ -482,8 +601,8 @@ func (s *Store) BeginDownload(tokenID, repo, op string, content []byte) (*Downlo
 		Op:       op,
 		Expires:  s.now().Add(s.downloadTTL),
 		filePath: path,
-		SHA256:   hex.EncodeToString(sum[:]),
-		Size:     int64(len(content)),
+		SHA256:   sha256hex,
+		Size:     size,
 	}
 	s.caps[tok] = cap
 	return &DownloadInstruction{

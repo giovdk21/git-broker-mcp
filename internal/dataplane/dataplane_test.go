@@ -496,3 +496,167 @@ func TestArtifactPermissions(t *testing.T) {
 		t.Errorf("dir mode = %o, want 700", dirFi.Mode().Perm())
 	}
 }
+
+// TestDownloadFileFlow checks BeginDownloadFile: an existing spooled file is
+// renamed and registered as a single-use download, served with the declared
+// digest headers, consumed on first GET, and removed afterwards.
+func TestDownloadFileFlow(t *testing.T) {
+	env := newTestEnv(t)
+	content := []byte("spooled archive bytes\x00\x01\x02")
+	sum := sha256.Sum256(content)
+	sumHex := hex.EncodeToString(sum[:])
+	path := filepath.Join(env.store.Dir(), "dl-spool-1")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	instr, err := env.store.BeginDownloadFile("alice", "org/app", "clone", path, int64(len(content)), sumHex)
+	if err != nil {
+		t.Fatalf("BeginDownloadFile: %v", err)
+	}
+	if instr.Size != int64(len(content)) || instr.SHA256 != sumHex {
+		t.Errorf("instruction = %+v", instr)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("original spool path should be renamed away, stat err = %v", err)
+	}
+	token := strings.TrimPrefix(instr.URL, env.url+DownloadPath)
+	res := env.do(t, "GET", DownloadPath+token, aliceSecret, nil, -1)
+	body := readBody(t, res)
+	if res.StatusCode != 200 {
+		t.Fatalf("GET status = %d: %s", res.StatusCode, body)
+	}
+	if body != string(content) {
+		t.Errorf("body = %q", body)
+	}
+	if res.Header.Get("X-Content-SHA256") != sumHex {
+		t.Errorf("X-Content-SHA256 = %q", res.Header.Get("X-Content-SHA256"))
+	}
+	// Single-use: second GET is 404 and the artifact file is gone.
+	res2 := env.do(t, "GET", DownloadPath+token, aliceSecret, nil, -1)
+	readBody(t, res2)
+	if res2.StatusCode != 404 {
+		t.Errorf("second GET status = %d, want 404", res2.StatusCode)
+	}
+	entries, _ := os.ReadDir(env.store.Dir())
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "dl-") {
+			t.Errorf("artifact file %s left behind after download", e.Name())
+		}
+	}
+}
+
+// TestDownloadFileStaleRevocation checks that a second BeginDownloadFile for
+// the same token+repo+op revokes the first: its URL 404s and its artifact
+// file is removed.
+func TestDownloadFileStaleRevocation(t *testing.T) {
+	env := newTestEnv(t)
+	write := func(name, content string) (string, string) {
+		path := filepath.Join(env.store.Dir(), name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte(content))
+		return path, hex.EncodeToString(sum[:])
+	}
+	p1, s1 := write("dl-spool-a", "first")
+	instr1, err := env.store.BeginDownloadFile("alice", "org/app", "clone", p1, 5, s1)
+	if err != nil {
+		t.Fatalf("first BeginDownloadFile: %v", err)
+	}
+	p2, s2 := write("dl-spool-b", "second")
+	if _, err := env.store.BeginDownloadFile("alice", "org/app", "clone", p2, 6, s2); err != nil {
+		t.Fatalf("second BeginDownloadFile: %v", err)
+	}
+	token1 := strings.TrimPrefix(instr1.URL, env.url+DownloadPath)
+	res := env.do(t, "GET", DownloadPath+token1, aliceSecret, nil, -1)
+	readBody(t, res)
+	if res.StatusCode != 404 {
+		t.Errorf("revoked download status = %d, want 404", res.StatusCode)
+	}
+	// The revoked artifact is removed; the live second download's artifact
+	// remains (exactly one dl-* file).
+	if _, err := os.Stat(filepath.Join(env.store.Dir(), "dl-"+token1)); !os.IsNotExist(err) {
+		t.Errorf("revoked artifact not removed, stat err = %v", err)
+	}
+	entries, _ := os.ReadDir(env.store.Dir())
+	live := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "dl-") {
+			live++
+		}
+	}
+	if live != 1 {
+		t.Errorf("live dl-* artifacts = %d, want 1 (the second download)", live)
+	}
+}
+
+// TestArchiveUploadFlow checks BeginArchiveUpload + PUT + CompleteUploadArtifact:
+// the pending request carries branch/message/allow_nonempty, the artifact is
+// digest-verified by streaming, and the caller owns the returned path.
+func TestArchiveUploadFlow(t *testing.T) {
+	env := newTestEnv(t)
+	archive := []byte("fake tar.gz content\x00\x01")
+	sum := sha256.Sum256(archive)
+	meta := PatchMeta{Name: "tree.tar.gz", Size: int64(len(archive)), SHA256: hex.EncodeToString(sum[:])}
+	state, instr, err := env.store.BeginArchiveUpload("alice", "org/app", "bootstrap_import", "main", "initial import", true, meta)
+	if err != nil {
+		t.Fatalf("BeginArchiveUpload: %v", err)
+	}
+	token := strings.TrimPrefix(instr.URL, env.url+UploadPath)
+	res := env.do(t, "PUT", UploadPath+token, aliceSecret, archive, int64(len(archive)))
+	body := readBody(t, res)
+	if res.StatusCode != 200 {
+		t.Fatalf("PUT status = %d: %s", res.StatusCode, body)
+	}
+	pend, path, err := env.store.CompleteUploadArtifact("alice", "org/app", state)
+	if err != nil {
+		t.Fatalf("CompleteUploadArtifact: %v", err)
+	}
+	defer os.Remove(path)
+	if pend.Branch != "main" || !pend.AllowNonempty || len(pend.Commits) != 1 || pend.Commits[0].Message != "initial import" {
+		t.Errorf("pend = %+v", pend)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(data, archive) {
+		t.Errorf("artifact content mismatch: %v", err)
+	}
+	// Consumed: a second complete fails.
+	if _, _, err := env.store.CompleteUploadArtifact("alice", "org/app", state); err == nil {
+		t.Error("second CompleteUploadArtifact should fail (state consumed)")
+	}
+}
+
+// TestArchiveUploadDigestMismatch checks that a wrong declared sha256 fails
+// the PUT fast (400) and invalidates the pending request.
+func TestArchiveUploadDigestMismatch(t *testing.T) {
+	env := newTestEnv(t)
+	archive := []byte("fake tar.gz content")
+	meta := PatchMeta{Name: "tree.tar.gz", Size: int64(len(archive)), SHA256: strings.Repeat("0", 64)}
+	state, instr, err := env.store.BeginArchiveUpload("alice", "org/app", "bootstrap_import", "main", "msg", false, meta)
+	if err != nil {
+		t.Fatalf("BeginArchiveUpload: %v", err)
+	}
+	token := strings.TrimPrefix(instr.URL, env.url+UploadPath)
+	res := env.do(t, "PUT", UploadPath+token, aliceSecret, archive, int64(len(archive)))
+	readBody(t, res)
+	if res.StatusCode != 400 {
+		t.Errorf("PUT status = %d, want 400", res.StatusCode)
+	}
+	if _, _, err := env.store.CompleteUploadArtifact("alice", "org/app", state); err == nil {
+		t.Error("CompleteUploadArtifact should fail after digest-mismatch invalidation")
+	}
+}
+
+// TestCompleteUploadArtifactRejectsMulti checks that a multi-patch pending
+// request (apply_commits shape) is refused by the single-artifact completer.
+func TestCompleteUploadArtifactRejectsMulti(t *testing.T) {
+	env := newTestEnv(t)
+	state, _, err := env.store.BeginUpload("alice", "org/app", "main", "", false,
+		[]CommitMeta{metaFor([]byte("a")), metaFor([]byte("b"))})
+	if err != nil {
+		t.Fatalf("BeginUpload: %v", err)
+	}
+	if _, _, err := env.store.CompleteUploadArtifact("alice", "org/app", state); err == nil {
+		t.Error("expected single-artifact refusal for a multi-patch request")
+	}
+}
