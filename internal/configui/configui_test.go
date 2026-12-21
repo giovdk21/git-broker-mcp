@@ -85,6 +85,11 @@ func richConfig(t *testing.T, root string) *config.Config {
 			DeleteBranch:   true,
 			TimeoutSeconds: 30,
 		},
+		Archive: config.ArchiveConfig{
+			UploadMaxMB: 256,
+			FileMaxMB:   32,
+			TotalMaxMB:  1024,
+		},
 	}
 }
 
