@@ -10,10 +10,18 @@ Follows the agentskills.io SKILL.md convention; also loadable by Vibe from
 
 ## Pipeline
 
-1. **Confirm the version with the user** (e.g. `v0.1.0-rc.2` pre-release,
-   `v0.1.0` stable). Never invent a version number. Derive the expected
-   release type from the tag: a pre-release suffix (`-rc.N`, `-beta.N`,
-   `-alpha.N`) means GitHub pre-release; a plain semver tag means stable.
+1. **Suggest and confirm the version with the user.** Derive a suggestion
+   from the latest tag (`git tag --sort=-v:refname | head -1` or
+   `gh release list --limit 1`): if it is a pre-release (suffix `-rc.N`,
+   `-beta.N`, `-alpha.N`), propose the next suffix number (e.g. `rc.1` →
+   `v0.1.0-rc.2`) and mention the stable version (`v0.1.0`) as the
+   alternative; if it is stable, propose a patch bump (e.g. `v0.1.0` →
+   `v0.1.1`) and ask whether a minor/major bump is intended instead.
+   Check for commits since the latest tag (`git log <tag>..HEAD --oneline`) —
+   no new commits means there is nothing to release. Never invent a version;
+   always get the user's confirmation before tagging. Derive the expected
+   release type from the tag: a pre-release suffix means GitHub pre-release;
+   a plain semver tag means stable.
 2. **Pre-flight — all must pass before tagging:**
    - Working tree clean, on `master`, HEAD pushed to `origin/master`.
    - CI green on HEAD: `gh run list --limit 1`.
