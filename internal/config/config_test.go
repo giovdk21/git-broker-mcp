@@ -37,9 +37,8 @@ func validConfig(t *testing.T) *Config {
 				Secret: "ci-secret-000000002",
 				Repos:  map[string]string{"org/app": "read+write+merge"},
 				Push: &PushRules{
-					Allow:     []string{"feature/*", "agent/**"},
-					Deny:      []string{"main", "master"},
-					ForcePush: false,
+					Allow: []string{"feature/*", "agent/**"},
+					Deny:  []string{"main", "master"},
 				},
 			},
 		},

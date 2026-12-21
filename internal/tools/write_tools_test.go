@@ -63,16 +63,11 @@ func pushTokens() []acl.TokenConfig {
 			Repos: map[string]string{"org/app": "read+write"},
 			Push:  &acl.PushConfig{Allow: []string{"agent/*"}},
 		},
-		{
-			ID:    "forcer",
-			Repos: map[string]string{"org/app": "read+write"},
-			Push:  &acl.PushConfig{Allow: []string{"feature/*"}, ForcePush: true},
-		},
 	}
 }
 
-func pushInput(branch string, force bool) PushInput {
-	return PushInput{repoInput: repoInput{Repo: "org/app"}, Branch: branch, Force: force}
+func pushInput(branch string) PushInput {
+	return PushInput{repoInput: repoInput{Repo: "org/app"}, Branch: branch}
 }
 
 func TestPushAllowedBranch(t *testing.T) {
@@ -85,7 +80,7 @@ func TestPushAllowedBranch(t *testing.T) {
 	commitAll(t, f.host, "x work")
 	want := gitOut(t, f.host, "rev-parse", "HEAD")
 
-	out, err := callTool(t, pushTool(d, "writer"), pushInput("feature/x", false))
+	out, err := callTool(t, pushTool(d, "writer"), pushInput("feature/x"))
 	if err != nil {
 		t.Fatalf("push: %v", err)
 	}
@@ -119,17 +114,15 @@ func TestPushDeniedByRules(t *testing.T) {
 		name   string
 		token  string
 		branch string
-		force  bool
 	}{
-		{"deny list main (allow * matches)", "broadwriter", "main", false},
-		{"deny list master (allow * matches)", "broadwriter", "master", false},
-		{"not in allow list", "writer", "random", false},
-		{"force without permission", "writer", "feature/x", true},
-		{"per-token isolation", "agent", "feature/x", false},
+		{"deny list main (allow * matches)", "broadwriter", "main"},
+		{"deny list master (allow * matches)", "broadwriter", "master"},
+		{"not in allow list", "writer", "random"},
+		{"per-token isolation", "agent", "feature/x"},
 	}
 	for _, tc := range denied {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := callTool(t, pushTool(d, tc.token), pushInput(tc.branch, tc.force))
+			_, err := callTool(t, pushTool(d, tc.token), pushInput(tc.branch))
 			var gerr *gitx.Error
 			if !errors.As(err, &gerr) || gerr.Code != CodePushDenied {
 				t.Fatalf("err = %v, want code %q", err, CodePushDenied)
@@ -139,7 +132,7 @@ func TestPushDeniedByRules(t *testing.T) {
 
 	// A branch that passes both lists pushes fine — proving the denials
 	// above come from the rules, not from a broken push path.
-	out, err := callTool(t, pushTool(d, "broadwriter"), pushInput("random", false))
+	out, err := callTool(t, pushTool(d, "broadwriter"), pushInput("random"))
 	if err != nil {
 		t.Fatalf("push random (allowed): %v", err)
 	}
@@ -159,30 +152,34 @@ func TestPushDeniedByRules(t *testing.T) {
 	}
 }
 
-func TestPushForceWithPermission(t *testing.T) {
+// TestPushNonFastForwardRejected checks the broker never force-pushes: after
+// rewriting local history, the push is a non-fast-forward and git's
+// fast-forward-only default rejects it, leaving the remote unchanged.
+// (Force-push was removed entirely — settled post-phase-5 decision, see
+// tmp/plan-overview.md.)
+func TestPushNonFastForwardRejected(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t)
 	d, _ := f.deps(t, pushTokens()...)
 
-	// Push feature/y normally, then rewrite it locally and force-push.
 	gitOut(t, f.host, "checkout", "-q", "-b", "feature/y")
 	writeFile(t, f.host, "y.txt", "v1\n")
 	commitAll(t, f.host, "y v1")
-	if _, err := callTool(t, pushTool(d, "forcer"), pushInput("feature/y", false)); err != nil {
+	if _, err := callTool(t, pushTool(d, "writer"), pushInput("feature/y")); err != nil {
 		t.Fatalf("initial push: %v", err)
 	}
 	v1 := gitOut(t, f.remote, "rev-parse", "refs/heads/feature/y")
 
+	// Rewrite local history: the next push is a non-fast-forward.
 	gitOut(t, f.host, "reset", "--hard", "-q", "HEAD~1")
 	writeFile(t, f.host, "y.txt", "v2 rewritten\n")
 	commitAll(t, f.host, "y v2 rewritten")
-	v2 := gitOut(t, f.host, "rev-parse", "HEAD")
 
-	if _, err := callTool(t, pushTool(d, "forcer"), pushInput("feature/y", true)); err != nil {
-		t.Fatalf("force push: %v", err)
+	if _, err := callTool(t, pushTool(d, "writer"), pushInput("feature/y")); err == nil {
+		t.Fatal("non-fast-forward push: expected rejection, got success")
 	}
-	if got := gitOut(t, f.remote, "rev-parse", "refs/heads/feature/y"); got != v2 || got == v1 {
-		t.Errorf("remote = %s, want rewritten %s (was %s)", got, v2, v1)
+	if got := gitOut(t, f.remote, "rev-parse", "refs/heads/feature/y"); got != v1 {
+		t.Errorf("remote = %s, want unchanged %s", got, v1)
 	}
 }
 
@@ -191,7 +188,7 @@ func TestPushMissingBranch(t *testing.T) {
 	f := newRemoteFixture(t)
 	d, _ := f.deps(t, pushTokens()...)
 
-	_, err := callTool(t, pushTool(d, "writer"), pushInput("feature/nope", false))
+	_, err := callTool(t, pushTool(d, "writer"), pushInput("feature/nope"))
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeNotFound {
 		t.Fatalf("err = %v, want code %q", err, CodeNotFound)

@@ -255,9 +255,8 @@ func runServe(args []string) int {
 		tc := acl.TokenConfig{ID: id, Repos: tok.Repos}
 		if tok.Push != nil {
 			tc.Push = &acl.PushConfig{
-				Allow:     tok.Push.Allow,
-				Deny:      tok.Push.Deny,
-				ForcePush: tok.Push.ForcePush,
+				Allow: tok.Push.Allow,
+				Deny:  tok.Push.Deny,
 			}
 		}
 		tokenConfigs = append(tokenConfigs, tc)

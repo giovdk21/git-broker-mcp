@@ -60,26 +60,22 @@ var DefaultDenyBranches = []string{"main", "master"}
 // PushConfig is the raw (uncompiled) push-rule configuration for a token.
 // Defaults apply per field: a nil *PushConfig, or a nil Deny list inside one,
 // falls back to DefaultDenyBranches; an explicitly empty Deny list
-// (\"deny\": []) protects nothing. Allow defaults to "everything allowed";
-// ForcePush defaults to false.
+// ("deny": []) protects nothing. Allow defaults to "everything allowed".
 type PushConfig struct {
-	Allow     []string
-	Deny      []string
-	ForcePush bool
+	Allow []string
+	Deny  []string
 }
 
 // PushRules is the compiled push-rule engine for one token.
 type PushRules struct {
-	Allow     []*glob.Glob
-	Deny      []*glob.Glob
-	ForcePush bool
+	Allow []*glob.Glob
+	Deny  []*glob.Glob
 }
 
 func compilePush(cfg *PushConfig) (PushRules, error) {
 	var r PushRules
 	var allow, deny []string
 	if cfg != nil {
-		r.ForcePush = cfg.ForcePush
 		allow = cfg.Allow
 		deny = cfg.Deny
 	}
@@ -103,9 +99,11 @@ func compilePush(cfg *PushConfig) (PushRules, error) {
 	return r, nil
 }
 
-// CheckPush validates pushing branch with the given force flag. Deny rules
-// are checked first, then the allow list (if non-empty), then force-push.
-func (r PushRules) CheckPush(branch string, force bool) error {
+// CheckPush validates pushing branch. Deny rules are checked first, then
+// the allow list (if non-empty). Force-push does not exist: the broker
+// never rewrites published history (settled post-phase-5 decision — see
+// tmp/plan-overview.md), so there is no force flag to validate.
+func (r PushRules) CheckPush(branch string) error {
 	for _, g := range r.Deny {
 		if g.Match(branch) {
 			return fmt.Errorf("branch %q is protected by a deny rule", branch)
@@ -122,9 +120,6 @@ func (r PushRules) CheckPush(branch string, force bool) error {
 		if !ok {
 			return fmt.Errorf("branch %q does not match any allow rule", branch)
 		}
-	}
-	if force && !r.ForcePush {
-		return fmt.Errorf("force-push is not allowed for this token")
 	}
 	return nil
 }
@@ -209,10 +204,10 @@ func (a *ACL) Authorize(tokenID, repoID string, required Tier) bool {
 
 // CheckPush validates a push of branch by tokenID against the token's push
 // rules. Enforcement happens in the push tool (internal/tools).
-func (a *ACL) CheckPush(tokenID, branch string, force bool) error {
+func (a *ACL) CheckPush(tokenID, branch string) error {
 	t, ok := a.tokens[tokenID]
 	if !ok {
 		return fmt.Errorf("unknown token %q", tokenID)
 	}
-	return t.push.CheckPush(branch, force)
+	return t.push.CheckPush(branch)
 }

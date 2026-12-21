@@ -64,7 +64,7 @@ func richConfig(t *testing.T, root string) *config.Config {
 			"agent-trusted": {
 				Secret: "trusted-secret-0123456789abcdef",
 				Repos:  map[string]string{"org/app": "read+write+merge"},
-				Push:   &config.PushRules{Allow: []string{"feature/*"}, Deny: []string{}, ForcePush: true},
+				Push:   &config.PushRules{Allow: []string{"feature/*"}, Deny: []string{}},
 			},
 			"agent-readonly": {
 				Secret: "readonly-secret-0123456789abcdef",
@@ -250,8 +250,8 @@ func TestPageRendersLoadedConfig(t *testing.T) {
 		}
 	}
 	trusted := st.Tokens[1]
-	if trusted.Push == nil || !trusted.Push.ForcePush || trusted.Push.Deny == nil || len(trusted.Push.Deny) != 0 {
-		t.Errorf("trusted push = %+v, want explicit empty deny + force_push", trusted.Push)
+	if trusted.Push == nil || trusted.Push.Deny == nil || len(trusted.Push.Deny) != 0 {
+		t.Errorf("trusted push = %+v, want explicit empty deny", trusted.Push)
 	}
 	// Advanced fields carried.
 	if st.Advanced.Listen != "127.0.0.1:8765" || st.Advanced.MergeMethod != "squash" ||

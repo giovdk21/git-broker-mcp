@@ -318,9 +318,8 @@ type repoState struct {
 // (the main/master default applies); a non-nil empty list is explicit
 // (protects nothing) — the distinction must survive the round-trip.
 type pushState struct {
-	Allow     []string `json:"allow,omitempty"`
-	Deny      []string `json:"deny"`
-	ForcePush bool     `json:"force_push"`
+	Allow []string `json:"allow,omitempty"`
+	Deny  []string `json:"deny"`
 }
 
 // tokenState is one token in the editor state. Secret is only ever sent by
@@ -380,7 +379,7 @@ func pushStateOf(p *config.PushRules) *pushState {
 	if p == nil {
 		return nil
 	}
-	return &pushState{Allow: p.Allow, Deny: p.Deny, ForcePush: p.ForcePush}
+	return &pushState{Allow: p.Allow, Deny: p.Deny}
 }
 
 func advancedOf(cfg *config.Config) advancedState {
@@ -623,8 +622,8 @@ func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {
 			p := t.Push
 			// An all-defaults push section normalizes to absent —
 			// semantically identical, and keeps the file clean.
-			if len(p.Allow) > 0 || p.Deny != nil || p.ForcePush {
-				tok.Push = &config.PushRules{Allow: p.Allow, Deny: p.Deny, ForcePush: p.ForcePush}
+			if len(p.Allow) > 0 || p.Deny != nil {
+				tok.Push = &config.PushRules{Allow: p.Allow, Deny: p.Deny}
 			}
 		}
 		tokens[t.ID] = tok

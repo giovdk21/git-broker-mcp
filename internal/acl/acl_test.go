@@ -63,8 +63,6 @@ func newTestACL(t *testing.T) *ACL {
 		{ID: "writer", Repos: map[string]string{"org/app": "read+write", "org/infra": "read+write+merge"}},
 		{ID: "pusher", Repos: map[string]string{"org/app": "read+write"},
 			Push: &PushConfig{Allow: []string{"feature/*", "agent/**"}, Deny: []string{"main", "master"}}},
-		{ID: "forcer", Repos: map[string]string{"org/app": "read+write"},
-			Push: &PushConfig{ForcePush: true}},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -98,49 +96,38 @@ func TestAuthorizeMatrix(t *testing.T) {
 
 func TestCheckPushDefaults(t *testing.T) {
 	a := newTestACL(t)
-	// "writer" has no explicit push rules: main/master denied, rest allowed,
-	// no force-push.
+	// "writer" has no explicit push rules: main/master denied, rest allowed.
 	for _, branch := range []string{"main", "master"} {
-		if err := a.CheckPush("writer", branch, false); err == nil {
+		if err := a.CheckPush("writer", branch); err == nil {
 			t.Errorf("CheckPush(writer, %q): expected denial", branch)
 		}
 	}
 	for _, branch := range []string{"feature/x", "agent/y", "dev"} {
-		if err := a.CheckPush("writer", branch, false); err != nil {
+		if err := a.CheckPush("writer", branch); err != nil {
 			t.Errorf("CheckPush(writer, %q): unexpected denial: %v", branch, err)
 		}
-	}
-	if err := a.CheckPush("writer", "feature/x", true); err == nil {
-		t.Error("CheckPush(writer, force): expected denial")
 	}
 }
 
 func TestCheckPushExplicitRules(t *testing.T) {
 	a := newTestACL(t)
 	// "pusher": allow feature/* and agent/**, deny main/master.
-	if err := a.CheckPush("pusher", "feature/x", false); err != nil {
+	if err := a.CheckPush("pusher", "feature/x"); err != nil {
 		t.Errorf("feature/x: unexpected denial: %v", err)
 	}
-	if err := a.CheckPush("pusher", "feature/x/y", false); err == nil {
+	if err := a.CheckPush("pusher", "feature/x/y"); err == nil {
 		t.Error("feature/x/y: expected denial (feature/* is single-segment)")
 	}
-	if err := a.CheckPush("pusher", "agent/x/y", false); err != nil {
+	if err := a.CheckPush("pusher", "agent/x/y"); err != nil {
 		t.Errorf("agent/x/y: unexpected denial: %v", err)
 	}
-	if err := a.CheckPush("pusher", "dev", false); err == nil {
+	if err := a.CheckPush("pusher", "dev"); err == nil {
 		t.Error("dev: expected denial (not in allow list)")
 	}
-	if err := a.CheckPush("pusher", "main", false); err == nil {
+	if err := a.CheckPush("pusher", "main"); err == nil {
 		t.Error("main: expected denial (deny wins over allow)")
 	}
-	// "forcer": force-push allowed, default deny list still applies.
-	if err := a.CheckPush("forcer", "feature/x", true); err != nil {
-		t.Errorf("forcer force-push: unexpected denial: %v", err)
-	}
-	if err := a.CheckPush("forcer", "main", true); err == nil {
-		t.Error("forcer main: expected denial")
-	}
-	if err := a.CheckPush("nosuchtoken", "feature/x", false); err == nil {
+	if err := a.CheckPush("nosuchtoken", "feature/x"); err == nil {
 		t.Error("unknown token: expected error")
 	}
 }
@@ -164,7 +151,7 @@ func TestNewErrors(t *testing.T) {
 func TestTokenIDsSorted(t *testing.T) {
 	a := newTestACL(t)
 	ids := a.TokenIDs()
-	want := []string{"forcer", "pusher", "reader", "writer"}
+	want := []string{"pusher", "reader", "writer"}
 	if len(ids) != len(want) {
 		t.Fatalf("TokenIDs() = %v, want %v", ids, want)
 	}

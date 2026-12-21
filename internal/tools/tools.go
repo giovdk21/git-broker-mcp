@@ -239,11 +239,11 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "push",
-		Description: "Push a local branch to origin (same name on the remote) using the host's credentials. Enforces the token's push rules: the branch must match an allow glob, must not match a deny entry (default: main, master), and force-push requires force_push: true. Requires the read+write tier.",
+		Description: "Push a local branch to origin (same name on the remote) using the host's credentials. Enforces the token's push rules: the branch must match an allow glob and must not match a deny entry (default: main, master). Fast-forward only — the broker never force-pushes or rewrites published history. Requires the read+write tier.",
 	}, withGuard(d, tokenID, "push", acl.TierWrite,
 		func(in PushInput) string { return in.Repo },
 		func(in PushInput) map[string]any {
-			return map[string]any{"branch": in.Branch, "force": in.Force}
+			return map[string]any{"branch": in.Branch}
 		},
 		pushTool(d, tokenID)))
 

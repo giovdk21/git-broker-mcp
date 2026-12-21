@@ -42,7 +42,6 @@ Minimal example:
 | `tokens.<id>.repos` | required | Map of repo ID → `"read"` / `"read+write"` / `"read+write+merge"`; must be non-empty |
 | `tokens.<id>.push.allow` | all branches | Glob list of branches a write token may push |
 | `tokens.<id>.push.deny` | `["main", "master"]` | Protected branches; explicit `[]` protects nothing |
-| `tokens.<id>.push.force_push` | `false` | Allow force-push (still subject to allow/deny) |
 | `audit.path` | required | JSONL audit log path (parent dirs created, mode `0600`) |
 | `git.binary` | PATH lookup | Absolute path override; `.exe` suffix auto-tried on Windows |
 | `git.home_dir` | `%APPDATA%\git-broker-mcp\home` (Windows), `~/Library/Application Support/git-broker-mcp/home` (macOS), `~/.config/git-broker-mcp/home` (Linux; `$XDG_CONFIG_HOME` respected) — a `home/` sibling of the default `config.json`, created automatically on first start | Broker-owned `HOME` for git subprocesses — provision credentials + identity here (see README *Getting started*, step 1, and *Configuration* for the rationale) |

@@ -22,8 +22,11 @@ noted where they exist.
   The tool surface is one narrow tool per operation; anything not listed in
   the README does not exist. History rewriting on the host would break the
   dual-history sync model.
-- **Force-push is denied by default** (`push.force_push: false`) and must be
-  explicitly enabled per token, on top of the allow/deny branch rules.
+- **No force-push, ever.** The broker never rewrites published history: the
+  `push` tool has no force flag, so git's fast-forward-only default applies.
+  A non-fast-forward push means the host branch moved on — recover via
+  `fetch`/`pull`/`verify`, or the operator runs `git push --force` on the
+  host directly, out of band and deliberate.
 - **Downstream sync (host → client) is patch-based.** The broker computes the
   diff between host-old and host-new trees and hands out a download URL; the
   client applies it locally and re-verifies via tree hash. Native git-object

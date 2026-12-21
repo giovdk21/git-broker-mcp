@@ -13,13 +13,11 @@ import (
 type PushInput struct {
 	repoInput
 	Branch string `json:"branch" jsonschema:"Local branch to push to origin (same name on the remote)."`
-	Force  bool   `json:"force,omitempty" jsonschema:"Force-push. Denied unless the token's push rules set force_push: true."`
 }
 
 // PushOutput is the result of the push tool.
 type PushOutput struct {
 	Branch            string `json:"branch" jsonschema:"Branch that was pushed."`
-	Force             bool   `json:"force" jsonschema:"Echo of the force flag."`
 	PushedSHA         string `json:"pushed_sha" jsonschema:"Commit sha pushed (the local branch tip)."`
 	RemoteTrackingSHA string `json:"remote_tracking_sha,omitempty" jsonschema:"Remote-tracking ref sha after the push, when the clone updates it."`
 	Message           string `json:"message" jsonschema:"Human-readable summary."`
@@ -45,16 +43,14 @@ func pushTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PushInput, PushOutput]
 		if err != nil {
 			return nil, out, err
 		}
-		// Per-token branch rules: deny list first, then allow list, then
-		// force-push permission (internal/acl).
-		if err := d.ACL.CheckPush(tokenID, in.Branch, in.Force); err != nil {
+		// Per-token branch rules: deny list first, then allow list
+		// (internal/acl). Force-push does not exist — the broker never
+		// rewrites published history.
+		if err := d.ACL.CheckPush(tokenID, in.Branch); err != nil {
 			return nil, out, &gitx.Error{Code: CodePushDenied, Message: err.Error()}
 		}
 
 		args := []string{"push"}
-		if in.Force {
-			args = append(args, "--force")
-		}
 		// Push the resolved sha, not the mutable branch ref, so the push
 		// publishes exactly the commit reported as pushed_sha even if an
 		// operator moves the ref between resolve and push.
@@ -66,7 +62,6 @@ func pushTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PushInput, PushOutput]
 		}
 
 		out.Branch = in.Branch
-		out.Force = in.Force
 		out.PushedSHA = sha
 		if res, err := d.git(ctx, repo, "rev-parse", "--verify", "refs/remotes/origin/"+in.Branch); err == nil {
 			out.RemoteTrackingSHA = trimLine(res.Stdout)

@@ -237,7 +237,7 @@ A one-shot local web editor — no resident admin server, no auth system:
   `serve`, so discovered repos, IDs, and forge badges match exactly.
 - **Tokens:** add/rename/remove client tokens; secrets are generated
   automatically, displayed masked, and revealing one is recorded in the audit
-  log. Per-token push rules (allow/deny globs, force-push) live in each
+  log. Per-token push rules (allow/deny globs) live in each
   token's collapsible section.
 - **Repositories & access:** per-repo read/write/merge checkboxes per token
   (write implies read, merge implies write+read), a bulk setter, and
@@ -309,9 +309,10 @@ named refs, never a detached HEAD.
 
 See [docs/known-limitations.md](docs/known-limitations.md). Short version:
 one client per broker (no cross-client lockfile yet); no `stash`/`reset
---hard`/`rebase` tools by design; downstream sync is patch-based; force-push
-is denied by default; a stateful MCP session stays bound to the token that
-created it; forge CLI availability is a startup snapshot.
+--hard`/`rebase` tools by design; downstream sync is patch-based; no
+force-push (the broker never rewrites published history); a stateful MCP
+session stays bound to the token that created it; forge CLI availability is
+a startup snapshot.
 
 ## Develop
 

@@ -433,7 +433,7 @@ const state = {
     existing_id: t.existing_id || t.id,
     has_secret: !!t.has_secret,
     secret: '',           // only new tokens carry their secret client-side
-    push: t.push || null, // {allow: [], deny: null|[...], force_push: bool}
+    push: t.push || null, // {allow: [], deny: null|[...]}
   })),
   grants: STATE.grants || {}, // repo id → token id → tier string
   collapsed: new Set(),
@@ -653,7 +653,7 @@ function renderTokens() {
     // Push rules (per-token branch rules), collapsed by default.
     const det = document.createElement('details');
     const summary = document.createElement('summary');
-    summary.textContent = t.push ? 'Push rules (customized)' : 'Push rules (defaults: main/master protected, no force-push)';
+    summary.textContent = t.push ? 'Push rules (customized)' : 'Push rules (defaults: main/master protected)';
     det.appendChild(summary);
     const grid = document.createElement('div');
     grid.className = 'push-grid';
@@ -695,26 +695,17 @@ function renderTokens() {
     denyLabel.appendChild(denyArea);
     grid.appendChild(denyLabel);
 
-    const forceLabel = document.createElement('label');
-    const forceCb = document.createElement('input');
-    forceCb.type = 'checkbox';
-    forceCb.checked = !!(t.push && t.push.force_push);
-    forceCb.addEventListener('change', () => { ensurePush(t).force_push = forceCb.checked; syncPushSummary(); renderAll(); });
-    forceLabel.appendChild(forceCb);
-    forceLabel.appendChild(document.createTextNode(' allow force-push'));
-    grid.appendChild(forceLabel);
-
     det.appendChild(grid);
     cardEl.appendChild(det);
 
     function ensurePush(tok) {
-      if (!tok.push) tok.push = { allow: [], deny: null, force_push: false };
+      if (!tok.push) tok.push = { allow: [], deny: null };
       return tok.push;
     }
     function syncPushSummary() {
       const p = t.push;
-      const custom = p && ((p.allow || []).length > 0 || p.deny !== null || p.force_push);
-      summary.textContent = custom ? 'Push rules (customized)' : 'Push rules (defaults: main/master protected, no force-push)';
+      const custom = p && ((p.allow || []).length > 0 || p.deny !== null);
+      summary.textContent = custom ? 'Push rules (customized)' : 'Push rules (defaults: main/master protected)';
     }
 
     wrap.appendChild(cardEl);

@@ -96,12 +96,12 @@ type Token struct {
 // PushRules configures per-token branch push rules (enforced by the push tool).
 // Glob semantics: see internal/glob. Defaults apply per field: an omitted
 // deny list falls back to protecting main and master (an explicit "deny": []
-// protects nothing), an omitted allow list allows every branch, and
-// force_push defaults to false.
+// protects nothing) and an omitted allow list allows every branch.
+// Force-push is not configurable: the broker never rewrites published
+// history (settled post-phase-5 decision — see tmp/plan-overview.md).
 type PushRules struct {
-	Allow     []string `json:"allow,omitempty"`
-	Deny      []string `json:"deny,omitempty"`
-	ForcePush bool     `json:"force_push"`
+	Allow []string `json:"allow,omitempty"`
+	Deny  []string `json:"deny,omitempty"`
 }
 
 // MarshalJSON preserves the semantic difference between an absent deny list
