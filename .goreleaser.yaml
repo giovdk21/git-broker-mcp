@@ -28,4 +28,12 @@ checksum:
   name_template: checksums.txt
 
 changelog:
-  use: github
+  # Deterministic local git log (this repo has no PRs, so GitHub-mode notes
+  # fall back to raw commits anyway). Message-only entries: no SHAs, no
+  # author names/emails. The release skill prepends a curated "New in this
+  # release" summary and keeps this list as the "What's Changed" section.
+  use: git
+  format: "{{ .Message }}"
+  filters:
+    exclude:
+      - "^gofmt:"
