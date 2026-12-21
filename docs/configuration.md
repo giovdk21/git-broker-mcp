@@ -53,6 +53,15 @@ Minimal example:
 | `forge.merge_method` | `"merge"` | Default for `merge_pr`: `merge`/`squash`/`rebase` |
 | `forge.delete_branch` | `false` | Default for `merge_pr`'s delete_branch |
 | `forge.timeout_seconds` | `60` | Per-command forge CLI timeout |
+| `archive.upload_max_mb` | `128` | Compressed archive size cap (MB), shared by `bootstrap_import` uploads and clone downloads |
+| `archive.file_max_mb` | `64` | Per-file expanded size cap (MB) on archive extraction |
+| `archive.total_max_mb` | `512` | Total expanded size cap (MB) on archive extraction |
+
+The `archive.*` caps bound disk usage, not memory — extraction and transfer
+stream — but a small compressed archive can expand to many GB (decompression
+bomb) from an untrusted client, so the caps are enforced from the tar header
+sizes before anything is written. One set is shared by the bootstrap archive
+upload and the clone archive download.
 
 Repo identity (`org/app`), host, and forge are derived from each discovered
 clone's `origin` URL (`internal/repos/parse.go`): URL and scp-like SSH forms

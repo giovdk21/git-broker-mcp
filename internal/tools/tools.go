@@ -15,6 +15,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/acl"
 	"github.com/giovdk21/git-broker-mcp/internal/audit"
 	"github.com/giovdk21/git-broker-mcp/internal/auth"
+	"github.com/giovdk21/git-broker-mcp/internal/config"
 	"github.com/giovdk21/git-broker-mcp/internal/dataplane"
 	"github.com/giovdk21/git-broker-mcp/internal/forge"
 	"github.com/giovdk21/git-broker-mcp/internal/gitx"
@@ -53,6 +54,10 @@ type Deps struct {
 	// old fixtures: tools that need it fail with a clear error and the
 	// data-plane routes 404.
 	DataPlane *dataplane.Store
+	// Archive holds the archive transfer caps (config archive section:
+	// bootstrap_import upload + clone download share one set). The zero
+	// value applies the defaults.
+	Archive config.ArchiveConfig
 	// Endpoint is the MCP endpoint path used for request dispatch
 	// (default "/mcp").
 	Endpoint string
@@ -236,6 +241,33 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 			return params
 		},
 		applyCommits(d, tokenID)))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "bootstrap_import",
+		Description: "Bootstrap a host repo from ONE uploaded tar.gz archive plus a commit message — the initial-import path for trees too large for apply_commits patches (which cap at 4 MiB/patch, 16 MiB/call). Two steps like apply_commits: (1) call with metadata only (branch, message, archive name/size/sha256) — the broker answers upload_required with a single-use upload URL and a request_state; (2) stream the archive to the URL with PUT, then retry with request_state set. The archive is hardened on extraction (repo-relative paths only, no traversal, no .git internals, mode whitelist 100644/100755/120000, symlink targets must stay inside the tree) under the configured archive.* size caps, then committed as a single squashed commit under the host identity with fresh timestamps. Non-empty repos are refused unless allow_nonempty is set (existing refs are snapshotted to backup refs first, audited; any failure rolls back). Verify afterwards with a single tree-hash comparison against tree_sha. Requires the read+write tier.",
+	}, withGuard(d, tokenID, "bootstrap_import", acl.TierWrite,
+		func(in BootstrapImportInput) string { return in.Repo },
+		func(in BootstrapImportInput) map[string]any {
+			params := map[string]any{
+				"branch":         in.Branch,
+				"allow_nonempty": in.AllowNonempty,
+			}
+			if in.Archive.Name != "" || in.Archive.Size != 0 {
+				params["archive"] = map[string]any{
+					"name": in.Archive.Name, "size": in.Archive.Size, "sha256": in.Archive.SHA256,
+				}
+			}
+			if in.RequestState != "" {
+				// Log the state by prefix only, like capability URLs.
+				state := in.RequestState
+				if len(state) > 8 {
+					state = state[:8]
+				}
+				params["request_state"] = state
+			}
+			return params
+		},
+		bootstrapImport(d, tokenID)))
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "push",

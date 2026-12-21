@@ -354,6 +354,7 @@ func runServe(args []string) int {
 		Locks:                    gitx.NewLocker(),
 		Fetch:                    tools.NewFetchThrottle(cfg.Git.FetchThrottle()),
 		DataPlane:                dpStore,
+		Archive:                  cfg.Archive,
 		Endpoint:                 cfg.Server.Endpoint,
 		Forge:                    forgeExec,
 		DefaultMergeMethod:       cfg.Forge.MergeMethodOr(),

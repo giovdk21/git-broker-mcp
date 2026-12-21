@@ -287,9 +287,10 @@ func (s *Store) Close() {
 	s.wg.Wait()
 }
 
-// sweepOrphanArtifacts removes every artifact file (ul-*/dl-*) in dir.
+// sweepOrphanArtifacts removes every artifact file (ul-*/dl-*) and every
+// dl-* directory (extraction dirs from a crashed archive import) in dir.
 // Called at startup, when no live state can reference them. Returns the
-// number of files removed.
+// number of entries removed.
 func sweepOrphanArtifacts(dir string) (int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -298,10 +299,20 @@ func sweepOrphanArtifacts(dir string) (int, error) {
 	n := 0
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || (!strings.HasPrefix(name, "ul-") && !strings.HasPrefix(name, "dl-")) {
+		if !strings.HasPrefix(name, "ul-") && !strings.HasPrefix(name, "dl-") {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, name)); err != nil {
+		path := filepath.Join(dir, name)
+		if e.IsDir() {
+			// Only dl-* directories exist (extraction dirs); ul-* entries
+			// are always files. RemoveAll handles either.
+			if err := os.RemoveAll(path); err != nil {
+				return n, err
+			}
+			n++
+			continue
+		}
+		if err := os.Remove(path); err != nil {
 			return n, err
 		}
 		n++

@@ -1,0 +1,425 @@
+package tools
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/giovdk21/git-broker-mcp/internal/audit"
+	"github.com/giovdk21/git-broker-mcp/internal/dataplane"
+	"github.com/giovdk21/git-broker-mcp/internal/gitx"
+	"github.com/giovdk21/git-broker-mcp/internal/repos"
+)
+
+// Phase 7 — bootstrap archive mode: initial imports too large for
+// apply_commits patches (4 MiB/patch, 16 MiB/call) travel as ONE tar.gz
+// archive over the data plane, are hardened on extraction under the
+// configured archive.* caps, and land as a single squashed commit through
+// the same bootstrap guards apply_commits uses.
+
+// BootstrapImportInput is the input for the bootstrap_import tool. The
+// first call carries archive *metadata* only; the broker answers
+// upload_required with a single-use upload URL and an opaque request
+// state; the harness streams the archive bytes to that URL and retries
+// with request_state set. The retry's other fields are ignored — the
+// server-side pending request is authoritative.
+type BootstrapImportInput struct {
+	repoInput
+	Branch        string              `json:"branch,omitempty" jsonschema:"Branch to commit onto. Required on the first (metadata) call; created if missing. Ignored on retry."`
+	Message       string              `json:"message,omitempty" jsonschema:"Commit message for the single squashed import commit. Required on the first call; ignored on retry."`
+	AllowNonempty bool                `json:"allow_nonempty,omitempty" jsonschema:"Allow importing into a non-empty repository (existing refs are snapshotted to backup refs first, the worktree is restarted from empty, and the override is audited). Ignored on retry."`
+	RequestState  string              `json:"request_state,omitempty" jsonschema:"Opaque state from a previous upload_required response. Set it on the retry after streaming the archive to its upload URL."`
+	Archive       dataplane.PatchMeta `json:"archive,omitempty" jsonschema:"Declared archive metadata: file name, compressed size, sha256. Required on the first call; ignored on retry."`
+}
+
+// BootstrapImportOutput is the result of the bootstrap_import tool.
+type BootstrapImportOutput struct {
+	Status       string             `json:"status" jsonschema:"'upload_required' when the broker awaits the archive upload; 'applied' when the import commit was created."`
+	RequestState string             `json:"request_state,omitempty" jsonschema:"Opaque state to echo back on the retry after the archive is uploaded."`
+	Upload       *UploadInstruction `json:"upload,omitempty" jsonschema:"Single-use upload URL for the archive (upload_required only)."`
+	Branch       string             `json:"branch,omitempty" jsonschema:"Branch that was committed onto (applied only)."`
+	HeadSHA      string             `json:"head_sha,omitempty" jsonschema:"New host HEAD commit sha (applied only; differs from any client sha by design)."`
+	TreeSHA      string             `json:"tree_sha,omitempty" jsonschema:"New host HEAD tree sha (applied only) — verify the client tree against this with a single tree-hash comparison."`
+	Files        int                `json:"files,omitempty" jsonschema:"Number of files imported from the archive (applied only)."`
+	BackupRef    string             `json:"backup_ref,omitempty" jsonschema:"Backup ref prefix created before a non-empty import (allow_nonempty)."`
+}
+
+// bootstrapImport imports one tar.gz archive as a single squashed commit,
+// via the upload data plane. All-or-nothing: extraction is fully validated
+// before any host mutation, and any failure during the apply rolls back
+// through the same bootstrap rollback apply_commits uses.
+func bootstrapImport(d *Deps, tokenID string) mcp.ToolHandlerFor[BootstrapImportInput, BootstrapImportOutput] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in BootstrapImportInput) (*mcp.CallToolResult, BootstrapImportOutput, error) {
+		var out BootstrapImportOutput
+		repo, err := d.findRepo(in.Repo)
+		if err != nil {
+			return nil, out, err
+		}
+		if d.DataPlane == nil {
+			return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "data plane is not configured on this broker"}
+		}
+
+		if in.RequestState != "" {
+			// Retry phase: verify the upload, extract under the caps,
+			// then apply. The stored pending request is authoritative.
+			pend, artifactPath, err := d.DataPlane.CompleteUploadArtifact(tokenID, repo.ID, in.RequestState)
+			if err != nil {
+				return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: err.Error()}
+			}
+			defer os.Remove(artifactPath)
+			if len(pend.Commits) != 1 {
+				return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "pending request is not a single-archive import"}
+			}
+			message := pend.Commits[0].Message
+
+			// Extract into a broker-owned temp dir (0700, outside the
+			// scan roots, named dl-* so the startup orphan sweep reaps it
+			// after a crash). Fully validated before any host mutation.
+			destDir, err := os.MkdirTemp(d.DataPlane.Dir(), "dl-extract-")
+			if err != nil {
+				return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "create extract dir: " + err.Error()}
+			}
+			defer os.RemoveAll(destDir)
+			files, err := extractArchive(artifactPath, destDir, d.Archive.FileMaxBytes(), d.Archive.TotalMaxBytes())
+			if err != nil {
+				return nil, out, err
+			}
+			return d.finishArchiveImport(ctx, repo, tokenID, pend.Branch, message, pend.AllowNonempty, destDir, files, out)
+		}
+
+		// Metadata phase: validate the declared metadata, then hand out
+		// the single-use upload URL. No archive bytes have arrived yet.
+		if err := d.checkBranchName(ctx, repo, in.Branch); err != nil {
+			return nil, out, err
+		}
+		if strings.TrimSpace(in.Message) == "" {
+			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "message must not be empty"}
+		}
+		if len(in.Message) > maxCommitMessageBytes {
+			return nil, out, &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("message exceeds the %d byte limit", maxCommitMessageBytes)}
+		}
+		if len(in.Archive.Name) > maxPatchNameBytes {
+			return nil, out, &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("archive name exceeds the %d byte limit", maxPatchNameBytes)}
+		}
+		if in.Archive.Size <= 0 {
+			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "archive size must be positive"}
+		}
+		if cap := d.Archive.UploadMaxBytes(); in.Archive.Size > cap {
+			return nil, out, &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("declared archive size %d exceeds the %d byte compressed cap (archive.upload_max_mb)", in.Archive.Size, cap)}
+		}
+		if !sha256HexPattern.MatchString(in.Archive.SHA256) {
+			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "archive sha256 must be 64 hex characters"}
+		}
+		state, instr, err := d.DataPlane.BeginArchiveUpload(tokenID, repo.ID, "bootstrap_import", in.Branch, in.Message, in.AllowNonempty, in.Archive)
+		if err != nil {
+			return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "begin upload: " + err.Error()}
+		}
+		out.Status = "upload_required"
+		out.RequestState = state
+		out.Upload = &UploadInstruction{
+			PatchIndex: 0,
+			Name:       in.Archive.Name,
+			URL:        instr.URL,
+			ExpiresAt:  instr.ExpiresAt.UTC().Format(time.RFC3339),
+		}
+		return nil, out, nil
+	}
+}
+
+// finishArchiveImport runs the locked apply phase: branch validation,
+// clean-tree requirement, then the archive bootstrap itself.
+func (d *Deps) finishArchiveImport(ctx context.Context, repo repos.Repo, tokenID, branch, message string, allowNonempty bool, extractDir string, files []string, out BootstrapImportOutput) (*mcp.CallToolResult, BootstrapImportOutput, error) {
+	defer d.lock(repo.ID)()
+	if err := d.checkBranchName(ctx, repo, branch); err != nil {
+		return nil, out, err
+	}
+	// Write operations require a clean host tree: checkouts must be safe
+	// and rollbacks must restore the exact prior state.
+	if err := d.requireClean(ctx, repo); err != nil {
+		return nil, out, err
+	}
+	out, err := d.runArchiveBootstrap(ctx, repo, tokenID, branch, message, allowNonempty, extractDir, files, out)
+	if err != nil {
+		return nil, out, err
+	}
+	out.Status = "applied"
+	return nil, out, nil
+}
+
+// runArchiveBootstrap commits the extracted tree as a single squashed
+// commit, under the same guards runBootstrap applies to patch replays: a
+// non-empty repo is refused unless allowNonempty is set, in which case all
+// existing refs are snapshotted to backup refs first (audited loudly) and
+// the branch is restarted from empty. Any failure after the first mutation
+// rolls back through rollbackBootstrap.
+func (d *Deps) runArchiveBootstrap(ctx context.Context, repo repos.Repo, tokenID, branch, message string, allowNonempty bool, extractDir string, files []string, out BootstrapImportOutput) (BootstrapImportOutput, error) {
+	out.Branch = branch
+
+	countRes, err := d.git(ctx, repo, "rev-list", "--all", "--count")
+	if err != nil {
+		return out, err
+	}
+	hadCommits := strings.TrimSpace(countRes.Stdout) != "0"
+	if hadCommits && !allowNonempty {
+		return out, &gitx.Error{
+			Code:    CodeInvalidArg,
+			Message: "refusing to bootstrap into a non-empty repository; pass allow_nonempty=true to override (existing refs are snapshotted to backup refs first and the override is audited)",
+		}
+	}
+
+	// Snapshot the pre-import state for rollback.
+	origSymref := d.currentSymref(ctx, repo) // full ref; "" when detached
+	origSHA, origErr := d.resolveBranch(ctx, repo, branch)
+	origExisted := origErr == nil
+	origDetachedSHA := ""
+	if origSymref == "" {
+		if res, err := d.git(ctx, repo, "rev-parse", "--verify", "HEAD"); err == nil {
+			origDetachedSHA = trimLine(res.Stdout)
+		}
+	}
+
+	// Rollback runs on a fresh context (the original may be canceled — the
+	// reason rollback is needed) and is armed only once mutation starts.
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 2*d.Git.Timeout)
+	defer cancelCleanup()
+	mutated := false
+	ok := false
+	defer func() {
+		if mutated && !ok {
+			d.rollbackBootstrap(cleanupCtx, repo, branch, origSymref, origDetachedSHA, origExisted, origSHA, hadCommits, files)
+		}
+	}()
+
+	if hadCommits {
+		backupRef, n, err := d.backupRefs(ctx, repo)
+		if err != nil {
+			return out, err
+		}
+		out.BackupRef = backupRef
+		// Audited loudly: an override import moved every ref.
+		d.Audit.Log(audit.Event{
+			Token:  tokenID,
+			Repo:   repo.ID,
+			Tool:   "bootstrap_import",
+			Status: "ok",
+			Params: map[string]any{"bootstrap_override": true, "backup_ref": backupRef, "refs_backed_up": n},
+		})
+
+		// Restart the target branch from empty: checkout (or create) it,
+		// empty the index and worktree, and delete the branch ref so the
+		// import commit becomes a fresh root. Everything previous is safe
+		// in the backup namespace.
+		if origExisted {
+			if err := d.checkIgnoredOverwrite(ctx, repo, "refs/heads/"+branch); err != nil {
+				return out, err
+			}
+			if _, err := d.git(ctx, repo, d.disarmArgs("checkout", "-q", branch)...); err != nil {
+				return out, err
+			}
+		} else {
+			if _, err := d.git(ctx, repo, d.disarmArgs("checkout", "-q", "-b", branch)...); err != nil {
+				return out, err
+			}
+		}
+		mutated = true
+		if _, err := d.git(ctx, repo, d.disarmArgs("read-tree", "--empty")...); err != nil {
+			return out, err
+		}
+		if _, err := d.git(ctx, repo, d.disarmArgs("clean", "-fdq")...); err != nil {
+			return out, err
+		}
+		if _, err := d.git(ctx, repo, d.disarmArgs("update-ref", "-d", "refs/heads/"+branch)...); err != nil {
+			return out, err
+		}
+	} else if origSymref != "refs/heads/"+branch {
+		// Empty repo: move HEAD onto the target branch (unborn); the
+		// import commit creates it.
+		if _, err := d.git(ctx, repo, d.disarmArgs("checkout", "-q", "-b", branch)...); err != nil {
+			return out, err
+		}
+		mutated = true
+	}
+
+	// Stage the extracted tree exactly as it is — -f so ignore rules
+	// cannot silently drop imported files (the client verifies the tree
+	// hash afterwards, so a silently dropped file would mismatch). Modes
+	// and symlinks follow the platform git semantics (core.filemode /
+	// core.symlinks), the same degradation any git operation shows there.
+	mutated = true
+	if _, err := d.git(ctx, repo, d.disarmArgs("--work-tree="+extractDir, "add", "-f", "-A")...); err != nil {
+		return out, err
+	}
+	// The executor environment carries no GIT_AUTHOR_DATE /
+	// GIT_COMMITTER_DATE, so git stamps fresh timestamps; -c pins the
+	// host identity and disables signing. Hooks are disarmed.
+	commitArgs := []string{
+		"-c", "user.name=" + d.AuthorName,
+		"-c", "user.email=" + d.AuthorEmail,
+		"-c", "commit.gpgsign=false",
+	}
+	commitArgs = append(commitArgs, d.disarmArgs("commit", "-q", "-m", message)...)
+	if _, err := d.git(ctx, repo, commitArgs...); err != nil {
+		return out, err
+	}
+	headRes, err := d.git(ctx, repo, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return out, err
+	}
+	treeRes, err := d.git(ctx, repo, "rev-parse", "--verify", "HEAD^{tree}")
+	if err != nil {
+		return out, err
+	}
+	// Populate the host worktree from the new commit (it was emptied by
+	// the restart above).
+	if _, err := d.git(ctx, repo, d.disarmArgs("reset", "--hard", "-q")...); err != nil {
+		return out, err
+	}
+	ok = true
+
+	out.HeadSHA = trimLine(headRes.Stdout)
+	out.TreeSHA = trimLine(treeRes.Stdout)
+	out.Files = len(files)
+	return out, nil
+}
+
+// extractArchive streams the tar.gz at archivePath into destDir (created by
+// the caller), validating every entry against the same hardening rules the
+// patch path enforces: repo-relative paths (validateRepoPath: no traversal,
+// no .git internals, no backslashes or colons), the mode whitelist
+// (100644/100755/120000 — gitlinks, devices, fifos and hardlinks are
+// rejected), and symlink targets that stay inside the tree
+// (validateSymlinkTarget). Size caps are enforced from the tar header
+// sizes — which in the tar format are the true expanded sizes, so a header
+// cannot lie — before anything is written, with a LimitReader as
+// defense-in-depth. Returns the extracted repo-relative paths in archive
+// order (the set a rollback may delete). Any failure removes destDir.
+func extractArchive(archivePath, destDir string, fileCap, totalCap int64) ([]string, error) {
+	fail := func(err error) ([]string, error) {
+		os.RemoveAll(destDir)
+		return nil, err
+	}
+	f, err := os.Open(archivePath)
+	if err != nil {
+		return fail(fmt.Errorf("open archive: %w", err))
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return fail(&gitx.Error{Code: CodeInvalidArg, Message: "archive is not gzip-compressed (want tar.gz)"})
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+
+	var files []string
+	var total int64
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fail(&gitx.Error{Code: CodeInvalidArg, Message: "corrupt tar archive: " + err.Error()})
+		}
+		name := hdr.Name
+		// Tolerate the common leading "./" tar convention; anything else
+		// unusual is rejected by validateRepoPath below.
+		name = strings.TrimPrefix(name, "./")
+		// Directory entries conventionally carry a trailing slash.
+		if hdr.Typeflag == tar.TypeDir {
+			name = strings.TrimSuffix(name, "/")
+		}
+		if name == "" {
+			continue // the "./" directory entry itself
+		}
+		if err := validateRepoPath(name); err != nil {
+			return fail(err)
+		}
+		// Caps are checked from the header — in tar, hdr.Size IS the
+		// expanded size, so this rejects bombs before writing a byte.
+		if hdr.Size < 0 {
+			return fail(&gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("entry %q has a negative size", name)})
+		}
+		if hdr.Size > fileCap {
+			return fail(&gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("entry %q expands to %d bytes, over the %d byte per-file cap (archive.file_max_mb)", name, hdr.Size, fileCap)})
+		}
+		total += hdr.Size
+		if total > totalCap {
+			return fail(&gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("archive expands past the %d byte total cap (archive.total_max_mb) at entry %q", totalCap, name)})
+		}
+
+		full := filepath.Join(destDir, filepath.FromSlash(name))
+		switch hdr.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(full, 0o700); err != nil {
+				return fail(fmt.Errorf("mkdir %q: %w", name, err))
+			}
+			continue
+		case tar.TypeReg, tar.TypeRegA:
+			mode := modeFile
+			if hdr.Mode&0o111 != 0 {
+				mode = modeExec
+			}
+			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+				return fail(fmt.Errorf("mkdir for %q: %w", name, err))
+			}
+			wf, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
+				return fail(fmt.Errorf("create %q: %w", name, err))
+			}
+			// Defense-in-depth under the header check: cap the bytes
+			// actually read per entry.
+			n, copyErr := io.Copy(wf, io.LimitReader(tr, fileCap+1))
+			closeErr := wf.Close()
+			if copyErr != nil || closeErr != nil {
+				return fail(fmt.Errorf("extract %q: %v %v", name, copyErr, closeErr))
+			}
+			if n > fileCap {
+				return fail(&gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("entry %q exceeds the %d byte per-file cap", name, fileCap)})
+			}
+			if n != hdr.Size {
+				return fail(&gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("entry %q is truncated (declared %d bytes, read %d)", name, hdr.Size, n)})
+			}
+			if mode == modeExec && runtime.GOOS != "windows" {
+				if err := os.Chmod(full, 0o755); err != nil {
+					return fail(fmt.Errorf("chmod %q: %w", name, err))
+				}
+			}
+		case tar.TypeSymlink:
+			if err := validateSymlinkTarget(name, hdr.Linkname); err != nil {
+				return fail(&gitx.Error{Code: CodeInvalidArg, Message: err.Error()})
+			}
+			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+				return fail(fmt.Errorf("mkdir for %q: %w", name, err))
+			}
+			if err := os.Symlink(hdr.Linkname, full); err != nil {
+				// Windows without developer mode cannot create symlinks;
+				// degrade the way git itself does there (core.symlinks=false):
+				// a regular file containing the target text.
+				if runtime.GOOS != "windows" {
+					return fail(fmt.Errorf("symlink %q: %w", name, err))
+				}
+				slog.Warn("bootstrap_import: symlink degraded to regular file on Windows", "entry", name, "error", err)
+				if err := os.WriteFile(full, []byte(hdr.Linkname), 0o600); err != nil {
+					return fail(fmt.Errorf("write degraded symlink %q: %w", name, err))
+				}
+			}
+		default:
+			return fail(&gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("entry %q has unsupported tar type %c (only regular files, directories and symlinks are accepted; hardlinks, devices and fifos are not)", name, hdr.Typeflag)})
+		}
+		files = append(files, name)
+	}
+	if len(files) == 0 {
+		return fail(&gitx.Error{Code: CodeInvalidArg, Message: "archive contains no files"})
+	}
+	return files, nil
+}

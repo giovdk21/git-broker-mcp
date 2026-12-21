@@ -1,0 +1,481 @@
+package tools
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/giovdk21/git-broker-mcp/internal/acl"
+	"github.com/giovdk21/git-broker-mcp/internal/audit"
+	"github.com/giovdk21/git-broker-mcp/internal/dataplane"
+	"github.com/giovdk21/git-broker-mcp/internal/gitx"
+)
+
+// tarEntry is one entry for buildTarGz.
+type tarEntry struct {
+	name     string
+	body     string
+	mode     int64 // permission bits; 0o755 marks an executable
+	typeflag byte  // zero means tar.TypeReg
+	linkname string
+}
+
+// buildTarGz builds an in-memory tar.gz from the given entries.
+func buildTarGz(t *testing.T, entries []tarEntry) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, e := range entries {
+		typeflag := e.typeflag
+		if typeflag == 0 {
+			typeflag = tar.TypeReg
+		}
+		hdr := &tar.Header{
+			Name:     e.name,
+			Mode:     e.mode,
+			Size:     int64(len(e.body)),
+			Typeflag: typeflag,
+			Linkname: e.linkname,
+		}
+		if typeflag == tar.TypeDir {
+			hdr.Size = 0
+			hdr.Name = strings.TrimSuffix(e.name, "/") + "/"
+		}
+		if typeflag == tar.TypeSymlink {
+			hdr.Size = 0
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatalf("WriteHeader: %v", err)
+		}
+		if hdr.Size > 0 {
+			if _, err := tw.Write([]byte(e.body)); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatalf("tar close: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("gzip close: %v", err)
+	}
+	return buf.Bytes()
+}
+
+// writeArchive writes content to a temp file and returns its path.
+func writeArchive(t *testing.T, content []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "tree.tar.gz")
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestExtractArchiveHappyPath checks extraction of a well-formed archive:
+// nested files, an executable, a symlink, a directory entry and the common
+// leading "./" convention.
+func TestExtractArchiveHappyPath(t *testing.T) {
+	archive := buildTarGz(t, []tarEntry{
+		{name: "./", typeflag: tar.TypeDir, mode: 0o755},
+		{name: "./a.txt", body: "hello\n", mode: 0o644},
+		{name: "dir", typeflag: tar.TypeDir, mode: 0o755},
+		{name: "dir/b.txt", body: "world\n", mode: 0o644},
+		{name: "run.sh", body: "#!/bin/sh\n", mode: 0o755},
+		{name: "link", typeflag: tar.TypeSymlink, linkname: "a.txt", mode: 0o777},
+	})
+	dest := filepath.Join(t.TempDir(), "out")
+	files, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20)
+	if err != nil {
+		t.Fatalf("extractArchive: %v", err)
+	}
+	if len(files) != 4 {
+		t.Errorf("files = %v, want 4 file entries (directory entries are not counted)", files)
+	}
+	for name, want := range map[string]string{"a.txt": "hello\n", "dir/b.txt": "world\n", "run.sh": "#!/bin/sh\n"} {
+		data, err := os.ReadFile(filepath.Join(dest, filepath.FromSlash(name)))
+		if err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v; want %q", name, data, err, want)
+		}
+	}
+	if runtime.GOOS != "windows" {
+		fi, err := os.Stat(filepath.Join(dest, "run.sh"))
+		if err != nil || fi.Mode().Perm() != 0o755 {
+			t.Errorf("run.sh mode = %v, %v; want 0755", fi.Mode(), err)
+		}
+		target, err := os.Readlink(filepath.Join(dest, "link"))
+		if err != nil || target != "a.txt" {
+			t.Errorf("link target = %q, %v; want a.txt", target, err)
+		}
+	}
+}
+
+// TestExtractArchiveRejectsBadPaths checks the path hardening mirrors the
+// patch rules: traversal, absolute paths, .git internals, backslashes,
+// drive letters.
+func TestExtractArchiveRejectsBadPaths(t *testing.T) {
+	bad := []string{
+		"../evil.txt",
+		"a/../../evil.txt",
+		"/abs.txt",
+		"a/.git/config",
+		".Git/hooks/x",
+		`a\b.txt`,
+		"C:/evil.txt",
+		"a//b.txt",
+	}
+	for _, name := range bad {
+		archive := buildTarGz(t, []tarEntry{{name: name, body: "x", mode: 0o644}})
+		dest := filepath.Join(t.TempDir(), "out")
+		if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err == nil {
+			t.Errorf("entry %q: expected rejection", name)
+		}
+		if _, err := os.Stat(dest); !os.IsNotExist(err) {
+			t.Errorf("entry %q: dest dir should be removed on failure", name)
+		}
+	}
+}
+
+// TestExtractArchiveRejectsBadTypes checks the mode whitelist: hardlinks,
+// fifos and devices are rejected.
+func TestExtractArchiveRejectsBadTypes(t *testing.T) {
+	for _, tf := range []byte{tar.TypeLink, tar.TypeFifo, tar.TypeChar, tar.TypeBlock} {
+		archive := buildTarGz(t, []tarEntry{{name: "x", typeflag: tf, linkname: "a.txt", mode: 0o644}})
+		dest := filepath.Join(t.TempDir(), "out")
+		if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err == nil {
+			t.Errorf("typeflag %c: expected rejection", tf)
+		}
+	}
+}
+
+// TestExtractArchiveRejectsEscapingSymlinks checks symlink target
+// validation: lexical escape above the root and absolute targets.
+func TestExtractArchiveRejectsEscapingSymlinks(t *testing.T) {
+	cases := []tarEntry{
+		{name: "link", typeflag: tar.TypeSymlink, linkname: "../outside", mode: 0o777},
+		{name: "link", typeflag: tar.TypeSymlink, linkname: "/etc/passwd", mode: 0o777},
+		{name: "link", typeflag: tar.TypeSymlink, linkname: `a\b`, mode: 0o777},
+		{name: "dir/link", typeflag: tar.TypeSymlink, linkname: "../../outside", mode: 0o777},
+		{name: "dir/link", typeflag: tar.TypeSymlink, linkname: "sub/../../../x", mode: 0o777},
+	}
+	for _, e := range cases {
+		archive := buildTarGz(t, []tarEntry{e})
+		dest := filepath.Join(t.TempDir(), "out")
+		if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err == nil {
+			t.Errorf("link %q -> %q: expected rejection", e.name, e.linkname)
+		}
+	}
+	// Symlinks that stay inside the tree are fine, including ../ from a
+	// subdirectory back to the root.
+	archive := buildTarGz(t, []tarEntry{
+		{name: "a.txt", body: "x", mode: 0o644},
+		{name: "dir/link", typeflag: tar.TypeSymlink, linkname: "../a.txt", mode: 0o777},
+		{name: "dir/up", typeflag: tar.TypeSymlink, linkname: "../outside-but-in-root", mode: 0o777},
+		{name: "outside-but-in-root", body: "y", mode: 0o644},
+	})
+	dest := filepath.Join(t.TempDir(), "out")
+	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err != nil {
+		t.Errorf("in-root symlinks rejected: %v", err)
+	}
+}
+
+// TestExtractArchiveCaps checks the expanded-size caps: per-file and total,
+// enforced from the tar header sizes before writing.
+func TestExtractArchiveCaps(t *testing.T) {
+	big := buildTarGz(t, []tarEntry{{name: "big.bin", body: strings.Repeat("x", 100), mode: 0o644}})
+	if _, err := extractArchive(writeArchive(t, big), filepath.Join(t.TempDir(), "out"), 50, 1<<20); err == nil {
+		t.Error("per-file cap: expected too_large")
+	} else if gerr, ok := err.(*gitx.Error); !ok || gerr.Code != CodeTooLarge {
+		t.Errorf("per-file cap error = %v, want too_large", err)
+	}
+	many := buildTarGz(t, []tarEntry{
+		{name: "a", body: strings.Repeat("x", 60), mode: 0o644},
+		{name: "b", body: strings.Repeat("x", 60), mode: 0o644},
+	})
+	if _, err := extractArchive(writeArchive(t, many), filepath.Join(t.TempDir(), "out"), 1<<20, 100); err == nil {
+		t.Error("total cap: expected too_large")
+	} else if gerr, ok := err.(*gitx.Error); !ok || gerr.Code != CodeTooLarge {
+		t.Errorf("total cap error = %v, want too_large", err)
+	}
+}
+
+// TestExtractArchiveEmptyAndCorrupt checks degenerate archives.
+func TestExtractArchiveEmptyAndCorrupt(t *testing.T) {
+	empty := buildTarGz(t, nil)
+	if _, err := extractArchive(writeArchive(t, empty), filepath.Join(t.TempDir(), "out"), 1<<20, 1<<20); err == nil {
+		t.Error("empty archive: expected rejection")
+	}
+	if _, err := extractArchive(writeArchive(t, []byte("not gzip at all")), filepath.Join(t.TempDir(), "out"), 1<<20, 1<<20); err == nil {
+		t.Error("corrupt archive: expected rejection")
+	}
+}
+
+// newArchiveDeps builds a Deps over a scan root with one REAL empty git
+// repo (unborn main, no commits, no origin; repo ID "local/app"), a data
+// plane, and the host identity set for commits.
+func newArchiveDeps(t *testing.T) (*Deps, *dpEnv, string, *strings.Builder) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "local", "app")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitOut(t, dir, "init", "-b", "main")
+	gitOut(t, dir, "config", "user.name", "Test User")
+	gitOut(t, dir, "config", "user.email", "test@example.com")
+	d := newScannedDeps(t, root, []acl.TokenConfig{
+		{ID: "writer", Repos: map[string]string{"local/app": "read+write"}},
+		{ID: "reader", Repos: map[string]string{"local/app": "read"}},
+	})
+	auditBuf := &strings.Builder{}
+	auditLog := audit.New(auditBuf, "Test Broker <test@host.local>")
+	d.Audit = auditLog // override events must land in the returned buffer
+	dp := newDPEnv(t, auditLog, "writer")
+	d.DataPlane = dp.store
+	d.AuthorName = "Test Broker"
+	d.AuthorEmail = "broker@host.local"
+	return d, dp, dir, auditBuf
+}
+
+// importArchive runs the full two-step bootstrap_import flow and returns
+// the applied output.
+func importArchive(t *testing.T, d *Deps, dp *dpEnv, archive []byte, branch, message string, allowNonempty bool) BootstrapImportOutput {
+	t.Helper()
+	sum := sha256.Sum256(archive)
+	meta, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
+		repoInput:     repoInput{Repo: "local/app"},
+		Branch:        branch,
+		Message:       message,
+		AllowNonempty: allowNonempty,
+		Archive: dataplane.PatchMeta{
+			Name: "tree.tar.gz", Size: int64(len(archive)), SHA256: hex.EncodeToString(sum[:]),
+		},
+	})
+	if err != nil {
+		t.Fatalf("metadata call: %v", err)
+	}
+	if meta.Status != "upload_required" || meta.Upload == nil || meta.RequestState == "" {
+		t.Fatalf("metadata = %+v, want upload_required with URL + state", meta)
+	}
+	res := dp.put(t, "writer", meta.Upload.URL, archive)
+	if res.StatusCode != 200 {
+		t.Fatalf("PUT status = %d", res.StatusCode)
+	}
+	res.Body.Close()
+	out, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
+		repoInput:    repoInput{Repo: "local/app"},
+		RequestState: meta.RequestState,
+	})
+	if err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	return out
+}
+
+// TestBootstrapImportEmptyRepo checks the happy path: an empty host repo
+// receives one squashed root commit with the archive tree, the worktree is
+// populated, and the returned shas match the host.
+func TestBootstrapImportEmptyRepo(t *testing.T) {
+	d, dp, dir, _ := newArchiveDeps(t)
+	archive := buildTarGz(t, []tarEntry{
+		{name: "a.txt", body: "hello\n", mode: 0o644},
+		{name: "dir/b.txt", body: "world\n", mode: 0o644},
+		{name: "run.sh", body: "#!/bin/sh\n", mode: 0o755},
+	})
+	out := importArchive(t, d, dp, archive, "main", "initial import", false)
+	if out.Status != "applied" || out.HeadSHA == "" || out.TreeSHA == "" {
+		t.Fatalf("out = %+v", out)
+	}
+	if out.Files != 3 {
+		t.Errorf("files = %d, want 3", out.Files)
+	}
+	if got := gitOut(t, dir, "rev-parse", "HEAD"); got != out.HeadSHA {
+		t.Errorf("host HEAD = %s, want %s", got, out.HeadSHA)
+	}
+	if got := gitOut(t, dir, "rev-parse", "HEAD^{tree}"); got != out.TreeSHA {
+		t.Errorf("host tree = %s, want %s", got, out.TreeSHA)
+	}
+	if got := gitOut(t, dir, "rev-list", "--count", "HEAD"); got != "1" {
+		t.Errorf("commit count = %s, want 1 (single squashed root commit)", got)
+	}
+	if got := gitOut(t, dir, "log", "--format=%s", "-1"); got != "initial import" {
+		t.Errorf("commit message = %q", got)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "a.txt")); err != nil || string(data) != "hello\n" {
+		t.Errorf("worktree a.txt = %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "dir", "b.txt")); err != nil || string(data) != "world\n" {
+		t.Errorf("worktree dir/b.txt = %q, %v", data, err)
+	}
+	// The commit is authored under the host identity.
+	if got := gitOut(t, dir, "log", "--format=%an <%ae>", "-1"); got != "Test Broker <broker@host.local>" {
+		t.Errorf("author = %q", got)
+	}
+}
+
+// TestBootstrapImportNonEmptyRefused checks the non-empty guard: without
+// allow_nonempty the import is refused and the host is untouched.
+func TestBootstrapImportNonEmptyRefused(t *testing.T) {
+	d, dp, dir, _ := newArchiveDeps(t)
+	writeFile(t, dir, "old.txt", "old\n")
+	gitOut(t, dir, "add", "old.txt")
+	gitOut(t, dir, "commit", "-m", "old commit")
+	before := gitOut(t, dir, "rev-parse", "HEAD")
+
+	archive := buildTarGz(t, []tarEntry{{name: "new.txt", body: "new\n", mode: 0o644}})
+	sum := sha256.Sum256(archive)
+	meta, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
+		repoInput: repoInput{Repo: "local/app"},
+		Branch:    "main", Message: "import",
+		Archive: dataplane.PatchMeta{Name: "t.tar.gz", Size: int64(len(archive)), SHA256: hex.EncodeToString(sum[:])},
+	})
+	if err != nil {
+		t.Fatalf("metadata call: %v", err)
+	}
+	res := dp.put(t, "writer", meta.Upload.URL, archive)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("PUT status = %d", res.StatusCode)
+	}
+	_, err = callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
+		repoInput: repoInput{Repo: "local/app"}, RequestState: meta.RequestState,
+	})
+	var gerr *gitx.Error
+	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+		t.Fatalf("err = %v, want invalid_argument refusal", err)
+	}
+	if got := gitOut(t, dir, "rev-parse", "HEAD"); got != before {
+		t.Errorf("host HEAD moved on refusal: %s -> %s", before, got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "new.txt")); !os.IsNotExist(err) {
+		t.Errorf("refused import left files behind")
+	}
+}
+
+// TestBootstrapImportOverride checks allow_nonempty: refs are snapshotted
+// to backup refs, the worktree is restarted from empty, the import commits,
+// and the override is audited.
+func TestBootstrapImportOverride(t *testing.T) {
+	d, dp, dir, auditBuf := newArchiveDeps(t)
+	writeFile(t, dir, "old.txt", "old\n")
+	gitOut(t, dir, "add", "old.txt")
+	gitOut(t, dir, "commit", "-m", "old commit")
+	oldSHA := gitOut(t, dir, "rev-parse", "HEAD")
+
+	archive := buildTarGz(t, []tarEntry{{name: "new.txt", body: "new\n", mode: 0o644}})
+	out := importArchive(t, d, dp, archive, "main", "reimport", true)
+	if out.Status != "applied" || out.BackupRef == "" {
+		t.Fatalf("out = %+v, want applied with backup ref", out)
+	}
+	// The old commit survives under the backup ref namespace.
+	refs := gitOut(t, dir, "for-each-ref", "--format=%(refname) %(objectname)", out.BackupRef)
+	if !strings.Contains(refs, oldSHA) {
+		t.Errorf("backup refs under %s do not contain old sha %s:\n%s", out.BackupRef, oldSHA, refs)
+	}
+	// The worktree was restarted from empty: old.txt is gone, new.txt is in.
+	if _, err := os.Stat(filepath.Join(dir, "old.txt")); !os.IsNotExist(err) {
+		t.Errorf("old.txt should be gone after override restart")
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "new.txt")); err != nil || string(data) != "new\n" {
+		t.Errorf("new.txt = %q, %v", data, err)
+	}
+	if got := gitOut(t, dir, "rev-list", "--count", "HEAD"); got != "1" {
+		t.Errorf("commit count = %s, want 1 (fresh root)", got)
+	}
+	if !strings.Contains(auditBuf.String(), "bootstrap_override") {
+		t.Errorf("audit log missing bootstrap_override event:\n%s", auditBuf.String())
+	}
+}
+
+// TestBootstrapImportBadArchiveLeavesHostUntouched checks that a rejected
+// archive (traversal entry) fails before any host mutation.
+func TestBootstrapImportBadArchiveLeavesHostUntouched(t *testing.T) {
+	d, dp, dir, _ := newArchiveDeps(t)
+	writeFile(t, dir, "old.txt", "old\n")
+	gitOut(t, dir, "add", "old.txt")
+	gitOut(t, dir, "commit", "-m", "old commit")
+	before := gitOut(t, dir, "rev-parse", "HEAD")
+
+	archive := buildTarGz(t, []tarEntry{
+		{name: "ok.txt", body: "ok\n", mode: 0o644},
+		{name: "../evil.txt", body: "evil\n", mode: 0o644},
+	})
+	sum := sha256.Sum256(archive)
+	meta, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
+		repoInput: repoInput{Repo: "local/app"},
+		Branch:    "main", Message: "import", AllowNonempty: true,
+		Archive: dataplane.PatchMeta{Name: "t.tar.gz", Size: int64(len(archive)), SHA256: hex.EncodeToString(sum[:])},
+	})
+	if err != nil {
+		t.Fatalf("metadata call: %v", err)
+	}
+	res := dp.put(t, "writer", meta.Upload.URL, archive)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("PUT status = %d", res.StatusCode)
+	}
+	if _, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
+		repoInput: repoInput{Repo: "local/app"}, RequestState: meta.RequestState,
+	}); err == nil {
+		t.Fatal("expected extraction failure for traversal entry")
+	}
+	if got := gitOut(t, dir, "rev-parse", "HEAD"); got != before {
+		t.Errorf("host HEAD moved on extraction failure: %s -> %s", before, got)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "old.txt")); err != nil || string(data) != "old\n" {
+		t.Errorf("old.txt = %q, %v; host worktree must be untouched", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ok.txt")); !os.IsNotExist(err) {
+		t.Errorf("partially extracted files must not reach the host worktree")
+	}
+}
+
+// TestBootstrapImportMetadataValidation checks metadata-phase rejections.
+func TestBootstrapImportMetadataValidation(t *testing.T) {
+	d, _, _, _ := newArchiveDeps(t)
+	call := func(in BootstrapImportInput) error {
+		_, err := callTool(t, bootstrapImport(d, "writer"), in)
+		return err
+	}
+	base := BootstrapImportInput{
+		repoInput: repoInput{Repo: "local/app"},
+		Branch:    "main", Message: "msg",
+		Archive: dataplane.PatchMeta{Name: "t.tar.gz", Size: 100, SHA256: strings.Repeat("a", 64)},
+	}
+	if err := call(base); err != nil {
+		t.Fatalf("valid metadata rejected: %v", err)
+	}
+	bad := base
+	bad.Message = ""
+	if err := call(bad); err == nil {
+		t.Error("empty message: expected rejection")
+	}
+	bad = base
+	bad.Archive.Size = 0
+	if err := call(bad); err == nil {
+		t.Error("zero size: expected rejection")
+	}
+	bad = base
+	bad.Archive.SHA256 = "nothex"
+	if err := call(bad); err == nil {
+		t.Error("bad sha256: expected rejection")
+	}
+	bad = base
+	bad.Archive.Size = d.Archive.UploadMaxBytes() + 1
+	if err := call(bad); err == nil {
+		t.Error("over-cap declared size: expected rejection")
+	} else if gerr, ok := err.(*gitx.Error); !ok || gerr.Code != CodeTooLarge {
+		t.Errorf("over-cap error = %v, want too_large", err)
+	}
+	// Note: tier enforcement lives in withGuard at registration (covered by
+	// the guard/e2e tests); calling the handler directly bypasses it.
+}

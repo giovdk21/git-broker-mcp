@@ -16,7 +16,10 @@ shas, counts, statuses, and match/mismatch results.
   short-lived capability URL** plus the expected sha256 and byte size. The
   model decides *that* content is needed; the harness fetches it.
 
-## Upload flow (`apply_commits`)
+## Upload flow (`apply_commits`, `bootstrap_import`)
+
+`apply_commits` and `bootstrap_import` share the same metadata-first shape;
+`bootstrap_import` carries a single archive instead of a patch list:
 
 1. Model calls `apply_commits` with commit **metadata** only:
    `{repo, branch, base_sha, commits: [{message, patch: {name, size, sha256}}]}`.
@@ -35,6 +38,21 @@ shas, counts, statuses, and match/mismatch results.
    time**.
 6. Any failure (digest mismatch, diverged base, patch rejected) consumes
    the request state: the client re-submits metadata for fresh URLs.
+
+`bootstrap_import` is the same flow with one artifact: the model calls it
+with `{repo, branch, message, allow_nonempty?, archive: {name, size,
+sha256}}`, the broker answers `upload_required` with one upload URL and a
+`request_state`, the harness PUTs the tar.gz, and the model retries with
+`{repo, request_state}`. The broker hardens the archive on extraction
+(repo-relative paths only, no `.git` internals, mode whitelist
+100644/100755/120000, symlink targets inside the tree, per-file and total
+expanded caps from `archive.*`) and commits it as a single squashed commit
+under the host identity. Non-empty repos are refused unless
+`allow_nonempty` (refs snapshotted to backup refs first, audited; failures
+roll back). The result carries `head_sha` + `tree_sha` — verify the client
+tree against `tree_sha` with a single tree-hash comparison. Use it for
+initial imports too large for `apply_commits` patches (4 MiB/patch,
+16 MiB/call).
 
 ## Download flow (`pull`, `diff` with `want_patch`, `show_file` with `want_content`)
 

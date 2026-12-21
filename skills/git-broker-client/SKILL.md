@@ -58,8 +58,8 @@ the link file:
 
 - Read tier: `status`, `log`, `diff`, `show_file`, `list_branches`, `fetch`,
   `verify`, `ci_status`, `list_prs`, `pr_comments`.
-- Write tier: `apply_commits`, `push`, `pull`, `switch_branch`,
-  `create_branch`, `add_pr_comment`.
+- Write tier: `apply_commits`, `bootstrap_import`, `push`, `pull`,
+  `switch_branch`, `create_branch`, `add_pr_comment`.
 - Merge tier: `create_pr` / `create_mr`, `update_pr`, `pr_status`,
   `approve_pr`, `merge_pr`.
 
@@ -78,9 +78,15 @@ Rules:
   `diff` with `want_patch` / `show_file` with `want_content`), do not try to
   inline the content — use the bundled harness
   (`scripts/harness.py` inside this skill directory, stdlib-only Python):
-  - **Upload** (`apply_commits`): after the `upload_required` response, run
+  - **Upload** (`apply_commits`, `bootstrap_import`): after the
+    `upload_required` response, run
     `python scripts/harness.py put --url <upload-url> --secret <token-secret> --file <patch-file>`
-    for each patch, then retry `apply_commits` with `request_state`.
+    for each patch (one archive file for `bootstrap_import`), then retry
+    the tool with `request_state`. Use `bootstrap_import` for initial
+    imports too large for `apply_commits` patches: build one tar.gz of the
+    project tree (repo-relative paths, no `.git`), declare its
+    name/size/sha256, and verify the result's `tree_sha` against your local
+    tree hash.
   - **Download** (`pull`, `diff`, `show_file`): run
     `python scripts/harness.py get --url <download-url> --secret <token-secret> --out <file> --sha256 <expected> --size <n>`;
     it verifies digest and size before writing. For `pull`, then apply the
