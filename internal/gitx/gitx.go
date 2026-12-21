@@ -119,15 +119,22 @@ type Options struct {
 	// FetchTimeout is the timeout for fetch operations (<= 0 means 120s).
 	FetchTimeout time.Duration
 	// HomeDir is the broker-owned HOME for subprocesses. Empty means a
-	// directory under the user cache dir. Tests override it with t.TempDir().
+	// directory under the user config dir (a sibling of the default
+	// config.json). Tests override it with t.TempDir().
 	HomeDir string
 }
 
 // Executor runs git commands with the hardened settings above.
 type Executor struct {
-	gitPath      string
-	env          []string
-	Timeout      time.Duration
+	gitPath string
+	env     []string
+	Timeout time.Duration
+
+	// Home is the broker-owned HOME subprocesses run with (HomeDir, or the
+	// default under the user config dir). Exported so callers (e.g. the
+	// config editor's identity prefill) can use it as a working directory.
+	Home string
+
 	FetchTimeout time.Duration
 
 	// NoHooksDir is an empty directory created under the broker HOME.
@@ -150,11 +157,11 @@ func New(opts Options) (*Executor, error) {
 	}
 	home := opts.HomeDir
 	if home == "" {
-		cache, err := os.UserCacheDir()
+		dir, err := os.UserConfigDir()
 		if err != nil {
-			return nil, fmt.Errorf("gitx: user cache dir for broker HOME: %w", err)
+			return nil, fmt.Errorf("gitx: user config dir for broker HOME: %w", err)
 		}
-		home = filepath.Join(cache, "git-broker-mcp", "home")
+		home = filepath.Join(dir, "git-broker-mcp", "home")
 	}
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		return nil, fmt.Errorf("gitx: create broker HOME %s: %w", home, err)
@@ -188,6 +195,7 @@ func New(opts Options) (*Executor, error) {
 	return &Executor{
 		gitPath:      gitPath,
 		env:          buildEnv(home, askpass),
+		Home:         home,
 		Timeout:      timeout,
 		FetchTimeout: fetchTimeout,
 		NoHooksDir:   noHooks,

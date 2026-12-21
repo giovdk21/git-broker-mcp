@@ -131,11 +131,12 @@ type GitConfig struct {
 	// resolve via PATH lookup.
 	Binary string `json:"binary,omitempty"`
 	// HomeDir overrides the broker-owned HOME for git subprocesses (must be
-	// absolute). Empty means a directory under the user cache dir. Point it
-	// at a directory provisioned with the broker's credentials (ssh keys,
-	// known_hosts, gitconfig with any credential helper) so that fetch and
-	// later write tools can authenticate to remotes; the isolated default
-	// HOME deliberately cannot see the operator's real home directory.
+	// absolute). Empty means a directory under the user config dir, next to
+	// the default config.json. Point it at a directory provisioned with the
+	// broker's credentials (ssh keys, known_hosts, gitconfig with any
+	// credential helper and the host identity) so that fetch and later write
+	// tools can authenticate to remotes; the isolated default HOME
+	// deliberately cannot see the operator's real home directory.
 	HomeDir string `json:"home_dir,omitempty"`
 	// TimeoutSeconds is the default per-command timeout (default 30).
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
