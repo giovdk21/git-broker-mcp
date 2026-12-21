@@ -126,7 +126,7 @@ project-level client config (`.mcp.json` / `mcpServers` format):
 ```json
 {
   "mcpServers": {
-    "git-broker": {
+    "git-broker-mcp": {
       "type": "http",
       "url": "http://127.0.0.1:8765/mcp",
       "headers": {
@@ -136,6 +136,13 @@ project-level client config (`.mcp.json` / `mcpServers` format):
   }
 }
 ```
+
+The `git-broker-mcp` key is an arbitrary alias — rename it to whatever your
+client displays (e.g. a shorter `git-broker`). Clients that prefix tool names
+with the server key (e.g. `mcp__git-broker-mcp__list_repos`) carry that prefix
+in every tool definition, so a shorter alias keeps the agent's context
+smaller; the full name matches the binary, repo, and Go module name, which
+helps discovery.
 
 Set `GIT_BROKER_SECRET` in the client's environment to the token's `secret`
 from the config (many clients expand `${VAR}` in headers; otherwise paste the
