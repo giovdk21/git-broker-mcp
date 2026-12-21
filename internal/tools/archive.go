@@ -330,6 +330,13 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64) ([]str
 		if err != nil {
 			return fail(&gitx.Error{Code: CodeInvalidArg, Message: "corrupt tar archive: " + err.Error()})
 		}
+		// Archive metadata entries carry no file content: git archive
+		// emits a pax_global_header ('g') recording the commit sha, and
+		// PAX/GNU longname headers ('x', 'L', 'K') may appear too.
+		switch hdr.Typeflag {
+		case tar.TypeXGlobalHeader, tar.TypeXHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
+			continue
+		}
 		name := hdr.Name
 		// Tolerate the common leading "./" tar convention; anything else
 		// unusual is rejected by validateRepoPath below.

@@ -57,7 +57,7 @@ All git operations go through the broker's MCP tools with `repo: <id>` from
 the link file:
 
 - Read tier: `status`, `log`, `diff`, `show_file`, `list_branches`, `fetch`,
-  `verify`, `ci_status`, `list_prs`, `pr_comments`.
+  `verify`, `ci_status`, `list_prs`, `pr_comments`, `clone_repo`.
 - Write tier: `apply_commits`, `bootstrap_import`, `push`, `pull`,
   `switch_branch`, `create_branch`, `add_pr_comment`.
 - Merge tier: `create_pr` / `create_mr`, `update_pr`, `pr_status`,
@@ -73,6 +73,15 @@ Rules:
   first commit.
 - If `has_origin` is false, the host clone has no origin remote: `fetch` and
   `push` fail with `no_remote`; local tools and `pull` still work.
+- To initialize a fresh folder from a host repo, use `clone_repo` (read
+  tier): it downloads the branch tip's full tree as a tar.gz plus
+  `head_sha`/`head_tree_sha`. It is NOT a git clone — you make your own root
+  commit and verify your tree hash against `head_tree_sha`. Only clone into
+  an EMPTY folder (nothing but `.git` and `.git-broker-mcp.local.json");
+  if the folder has content, stop and ask the user to back it up and
+  confirm first. Then `git init -b <default_branch>`, extract, commit, and
+  record `head_sha` as your `base_sha` bookkeeping. See
+  `docs/client-harness.md` "Clone flow" for the full contract.
 - Tool calls and results carry metadata only. When a result carries
   capability URLs (`uploads` after `apply_commits`, or `download` on `pull` /
   `diff` with `want_patch` / `show_file` with `want_content`), do not try to

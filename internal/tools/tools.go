@@ -290,6 +290,16 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 		pullTool(d, tokenID)))
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "clone_repo",
+		Description: "Export a branch tip's FULL tree as a tar.gz download — the host→client 'clone' for initializing a fresh client folder without any credentials on the client. NOT a git clone: the dual-history model means host and client commit shas never match, so this exports the tree plus head_sha/head_tree_sha for bookkeeping and tree-hash verification; you make your own root commit locally and ongoing sync flows through pull/apply_commits. Read-only on the host (git archive). The archive is capped by archive.upload_max_mb and travels over a single-use download URL — stream it with the harness, verify sha256+size, extract into an EMPTY folder (only .git and .git-broker-mcp.local.json allowed; if the folder has content, stop and ask the user to back up and confirm first — the broker cannot see client folders), git init -b <default_branch>, commit, and verify your tree hash equals head_tree_sha. Record head_sha as your base_sha bookkeeping. Requires the read tier.",
+	}, withGuard(d, tokenID, "clone_repo", acl.TierRead,
+		func(in CloneRepoInput) string { return in.Repo },
+		func(in CloneRepoInput) map[string]any {
+			return map[string]any{"branch": in.Branch}
+		},
+		cloneRepo(d, tokenID)))
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "switch_branch",
 		Description: "Check out an existing branch on the host clone. Refused when the host working tree is dirty. Requires the read+write tier.",
 	}, withGuard(d, tokenID, "switch_branch", acl.TierWrite,

@@ -54,6 +54,35 @@ tree against `tree_sha` with a single tree-hash comparison. Use it for
 initial imports too large for `apply_commits` patches (4 MiB/patch,
 16 MiB/call).
 
+## Clone flow (`clone_repo`) — host→client full-tree import
+
+`clone_repo` initializes a fresh client folder from a host repo without any
+credentials on the client. It is **not** a git clone: the dual-history model
+means host and client commit shas never match, so the tool exports the branch
+tip's **tree** as a tar.gz download plus `head_sha`/`head_tree_sha` for
+bookkeeping and verification. Native git-object transfer remains a v2
+exploration.
+
+1. **Folder gate (harness-side — the broker cannot see client folders):**
+   only clone into an EMPTY folder (nothing but `.git` and
+   `.git-broker-mcp.local.json`). If the folder has content, stop and ask
+   the user to back it up (e.g. archive it) and explicitly confirm before
+   proceeding.
+2. Model calls `link_repo` (writes the marker file) and initializes the
+   local repo with the host's branch name: `git init -b <default_branch>`
+   from `list_repos`.
+3. Model calls `clone_repo` with `{repo}` (branch optional — defaults to the
+   host default branch). The result carries `head_sha`, `head_tree_sha`, and
+   a single-use `download` URL for the tar.gz (capped by
+   `archive.upload_max_mb`).
+4. **Harness** streams the download (`GET`, bearer auth), verifies sha256
+   and size, and extracts the archive locally.
+5. Model commits the extracted tree as its own root commit and verifies its
+   tree hash equals `head_tree_sha` (e.g. `git write-tree` after staging).
+   Record `head_sha` as the `base_sha` bookkeeping for later
+   `pull`/`apply_commits` calls — ongoing sync then flows through the
+   patch tools as usual.
+
 ## Download flow (`pull`, `diff` with `want_patch`, `show_file` with `want_content`)
 
 1. Model calls the tool; the result carries `download: {url, expires_at,
