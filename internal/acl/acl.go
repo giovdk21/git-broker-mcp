@@ -101,8 +101,7 @@ func compilePush(cfg *PushConfig) (PushRules, error) {
 
 // CheckPush validates pushing branch. Deny rules are checked first, then
 // the allow list (if non-empty). Force-push does not exist: the broker
-// never rewrites published history (settled post-phase-5 decision — see
-// tmp/plan-overview.md), so there is no force flag to validate.
+// never rewrites published history, so there is no force flag to validate.
 func (r PushRules) CheckPush(branch string) error {
 	for _, g := range r.Deny {
 		if g.Match(branch) {

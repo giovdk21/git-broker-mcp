@@ -99,7 +99,7 @@ type Token struct {
 // deny list falls back to protecting main and master (an explicit "deny": []
 // protects nothing) and an omitted allow list allows every branch.
 // Force-push is not configurable: the broker never rewrites published
-// history (settled post-phase-5 decision — see tmp/plan-overview.md).
+// history.
 type PushRules struct {
 	Allow []string `json:"allow,omitempty"`
 	Deny  []string `json:"deny,omitempty"`

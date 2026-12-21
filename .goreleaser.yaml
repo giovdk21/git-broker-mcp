@@ -21,8 +21,8 @@ builds:
     ldflags:
       - -s -w -X main.Version={{ .Version }}
 
-# GoReleaser now defaults to tar.gz on every OS (Windows included), so pin
-# the formats explicitly: tar.gz everywhere, zip on Windows.
+# Pin the archive formats explicitly rather than relying on GoReleaser
+# defaults: tar.gz everywhere, zip on Windows.
 archives:
   - formats: [tar.gz]
     format_overrides:
