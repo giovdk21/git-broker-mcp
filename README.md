@@ -2,6 +2,15 @@
 
 MCP server that acts as an intermediary between AI agents and Git repositories.
 
+> **Threat model: trusted LAN only.** The broker is designed for a trusted
+> local network (e.g. a home lab, a corporate LAN segment) with one client at
+> a time. It is **not** intended for exposure to untrusted networks or the
+> public internet. Capability URLs on the data plane are bearer credentials —
+> on plain HTTP they are sniffable on the wire. For anything beyond a trusted
+> LAN, terminate TLS at a reverse proxy (see
+> [docs/reverse-proxy.md](docs/reverse-proxy.md), planned) and never log full
+> capability URLs.
+
 The broker runs on a hardened host and holds the credentials (`~/.ssh`,
 `gh`/`glab` auth). Agent clients get zero credentials: they talk MCP over
 Streamable HTTP with a per-token bearer credential, and the broker exposes
