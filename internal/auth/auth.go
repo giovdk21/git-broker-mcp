@@ -1,10 +1,12 @@
 // Package auth provides bearer-token authentication and Origin validation
-// middleware for the broker's HTTP endpoint.
+// middleware for the broker's HTTP endpoints.
 //
-// Every request must carry "Authorization: Bearer <secret>". Secrets are
-// compared in constant time against all configured tokens. Browser
-// cross-origin requests are rejected unless the origin is configured or
-// same-host; non-browser clients (which send no Origin header) are allowed.
+// The MCP endpoint requires "Authorization: Bearer <secret>" on every
+// request. Secrets are compared in constant time against all configured
+// tokens. Browser cross-origin requests are rejected unless the origin is
+// configured or same-host; non-browser clients (which send no Origin
+// header) are allowed. The data-plane endpoints use OriginMiddleware
+// instead: Origin validation only, with the capability URL as the credential.
 package auth
 
 import (
@@ -92,6 +94,23 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), contextKey{}, id)
 		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// OriginMiddleware applies only the Origin validation, without bearer
+// authentication. Used for the data-plane endpoints (/dp/upload,
+// /dp/download), where the single-use capability URL in the path is the
+// sole credential: browser cross-origin requests are still rejected, but
+// no Authorization header is required, so clients whose MCP connector
+// holds the bearer secret internally (and never exposes it to the agent)
+// can still stream capability-URL transfers.
+func (a *Authenticator) OriginMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !a.originAllowed(r) {
+			http.Error(w, "origin not allowed", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

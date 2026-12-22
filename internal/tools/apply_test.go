@@ -30,15 +30,14 @@ import (
 // e2e tests). Fully offline.
 
 // dpEnv is a test data plane: a Store plus an HTTP server exposing its
-// upload/download endpoints behind real bearer auth.
+// upload/download endpoints behind Origin validation (the capability URL
+// is the sole credential; no bearer auth).
 type dpEnv struct {
-	store   *dataplane.Store
-	url     string
-	secrets map[string]string
+	store *dataplane.Store
+	url   string
 }
 
-// newDPEnv builds a data plane test environment. tokenIDs get deterministic
-// secrets ("<id>-secret-0000001").
+// newDPEnv builds a data plane test environment.
 func newDPEnv(t *testing.T, auditLog *audit.Logger, tokenIDs ...string) *dpEnv {
 	t.Helper()
 	secrets := map[string]string{}
@@ -54,16 +53,18 @@ func newDPEnv(t *testing.T, auditLog *audit.Logger, tokenIDs ...string) *dpEnv {
 		t.Fatalf("dataplane.NewStore: %v", err)
 	}
 	mux := http.NewServeMux()
-	mux.Handle(dataplane.UploadPath, authenticator.Middleware(http.HandlerFunc(store.UploadHandler)))
-	mux.Handle(dataplane.DownloadPath, authenticator.Middleware(http.HandlerFunc(store.DownloadHandler)))
+	mux.Handle(dataplane.UploadPath, authenticator.OriginMiddleware(http.HandlerFunc(store.UploadHandler)))
+	mux.Handle(dataplane.DownloadPath, authenticator.OriginMiddleware(http.HandlerFunc(store.DownloadHandler)))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	t.Cleanup(store.Close)
 	store.SetPublicURL(srv.URL)
-	return &dpEnv{store: store, url: srv.URL, secrets: secrets}
+	return &dpEnv{store: store, url: srv.URL}
 }
 
-// put streams body to a capability URL with the token's bearer secret.
+// put streams body to a capability URL. The tokenID parameter is retained
+// for call-site compatibility but ignored: the capability URL is the sole
+// credential, so no Authorization header is sent.
 func (e *dpEnv) put(t *testing.T, tokenID, url string, body []byte) *http.Response {
 	t.Helper()
 	res, err := e.putErr(tokenID, url, body)
@@ -81,7 +82,6 @@ func (e *dpEnv) putErr(tokenID, url string, body []byte) (*http.Response, error)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+e.secrets[tokenID])
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("PUT %s: %v", url, err)
@@ -89,14 +89,15 @@ func (e *dpEnv) putErr(tokenID, url string, body []byte) (*http.Response, error)
 	return res, nil
 }
 
-// get streams a capability URL with the token's bearer secret.
+// get streams a capability URL. The tokenID parameter is retained for
+// call-site compatibility but ignored: the capability URL is the sole
+// credential, so no Authorization header is sent.
 func (e *dpEnv) get(t *testing.T, tokenID, url string) (int, []byte, http.Header) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+e.secrets[tokenID])
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("GET %s: %v", url, err)

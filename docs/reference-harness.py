@@ -29,6 +29,9 @@ differ by design because the host re-authors).
 
 Capability URLs are credentials: single-use, short-lived, bound to token +
 repo + operation. Treat them like the bearer secret; never log them in full.
+The capability URL is the sole credential for data-plane transfers — the
+--secret below is only used for the MCP tool calls, never for the PUT/GET
+streams.
 """
 
 import argparse
@@ -42,25 +45,22 @@ import urllib.request
 import urllib.error
 
 
-def http_put(url, secret, fileobj):
+def http_put(url, fileobj):
     """Stream a file object to a capability URL (data-plane upload).
 
     http.client sends file objects in 8 KiB blocks and derives
     Content-Length from the file size, so the broker's up-front oversize
     rejection still applies and the file is never held in memory whole.
+    No Authorization header: the capability URL is the sole credential.
     """
-    req = urllib.request.Request(
-        url, data=fileobj, method="PUT",
-        headers={"Authorization": "Bearer " + secret},
-    )
+    req = urllib.request.Request(url, data=fileobj, method="PUT")
     with urllib.request.urlopen(req) as res:
         return res.status
 
 
-def http_get(url, secret):
+def http_get(url):
     """Download raw bytes from a capability URL (data-plane download)."""
-    req = urllib.request.Request(
-        url, headers={"Authorization": "Bearer " + secret})
+    req = urllib.request.Request(url)
     with urllib.request.urlopen(req) as res:
         return res.read(), res.headers
 
@@ -130,10 +130,10 @@ class Broker:
     def put(self, url, path):
         """Stream the file at `path` to an upload capability URL."""
         with open(path, "rb") as f:
-            return http_put(url, self.secret, f)
+            return http_put(url, f)
 
     def get(self, url):
-        return http_get(url, self.secret)
+        return http_get(url)
 
 
 def git(workdir, *args):

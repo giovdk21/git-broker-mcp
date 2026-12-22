@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,29 +20,49 @@ import (
 )
 
 // Data-plane security tests. No git required: the store and HTTP handlers
-// are exercised directly with a fake clock and real bearer auth middleware.
+// are exercised directly with a fake clock and real Origin-validation
+// middleware (the capability URL is the sole credential; no bearer auth).
 
 const (
 	aliceSecret = "alice-secret-0000001"
 	bobSecret   = "bob-secret-0000001"
 )
 
+// fakeClock is a mutex-guarded fake clock: tests advance it while HTTP
+// handlers (on server goroutines) read it concurrently.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
 type testEnv struct {
 	store *Store
 	url   string
-	now   *time.Time
+	clock *fakeClock
 	audit *strings.Builder
 }
 
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
-	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	clock := &fakeClock{now: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
 	auditBuf := &strings.Builder{}
 	store, err := NewStore(Options{
 		Dir:       t.TempDir(),
 		PublicURL: "http://broker.example:8765",
 		Audit:     audit.New(auditBuf, "Test Broker <test@host.local>"),
-		Now:       func() time.Time { return now },
+		Now:       clock.Now,
 		// Long sweep interval: tests trigger Sweep() explicitly.
 		SweepInterval: time.Hour,
 	})
@@ -57,15 +78,15 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("auth.New: %v", err)
 	}
 	mux := http.NewServeMux()
-	mux.Handle(UploadPath, authenticator.Middleware(http.HandlerFunc(store.UploadHandler)))
-	mux.Handle(DownloadPath, authenticator.Middleware(http.HandlerFunc(store.DownloadHandler)))
+	mux.Handle(UploadPath, authenticator.OriginMiddleware(http.HandlerFunc(store.UploadHandler)))
+	mux.Handle(DownloadPath, authenticator.OriginMiddleware(http.HandlerFunc(store.DownloadHandler)))
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	store.SetPublicURL(srv.URL)
-	return &testEnv{store: store, url: srv.URL, now: &now, audit: auditBuf}
+	return &testEnv{store: store, url: srv.URL, clock: clock, audit: auditBuf}
 }
 
-func (e *testEnv) advance(d time.Duration) { *e.now = e.now.Add(d) }
+func (e *testEnv) advance(d time.Duration) { e.clock.Advance(d) }
 
 func (e *testEnv) do(t *testing.T, method, path, secret string, body []byte, contentLength int64) *http.Response {
 	t.Helper()
@@ -127,29 +148,16 @@ func TestUploadFlowHappyPath(t *testing.T) {
 		t.Errorf("URL %q does not point at the test server", url)
 	}
 
-	// Wrong token is rejected.
-	res := env.do(t, http.MethodPut, strings.TrimPrefix(url, env.url), bobSecret, patch, -1)
-	if res.StatusCode != http.StatusForbidden {
-		t.Errorf("bob upload: HTTP %d, want 403", res.StatusCode)
-	}
-	readBody(t, res)
-
-	// No bearer at all: the auth middleware rejects before the handler.
-	res = env.do(t, http.MethodPut, strings.TrimPrefix(url, env.url), "", patch, -1)
-	if res.StatusCode != http.StatusUnauthorized {
-		t.Errorf("no bearer: HTTP %d, want 401", res.StatusCode)
-	}
-	readBody(t, res)
-
-	// Correct upload.
-	res = env.do(t, http.MethodPut, strings.TrimPrefix(url, env.url), aliceSecret, patch, -1)
+	// The capability URL is the sole credential: the upload succeeds with
+	// no valid bearer token — a bogus Authorization header is ignored.
+	res := env.do(t, http.MethodPut, strings.TrimPrefix(url, env.url), "bogus-secret", patch, -1)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("upload: HTTP %d: %s", res.StatusCode, readBody(t, res))
 	}
 	readBody(t, res)
 
-	// Single-use: a second PUT fails.
-	res = env.do(t, http.MethodPut, strings.TrimPrefix(url, env.url), aliceSecret, patch, -1)
+	// Single-use: a second PUT fails, with no bearer header at all.
+	res = env.do(t, http.MethodPut, strings.TrimPrefix(url, env.url), "", patch, -1)
 	if res.StatusCode != http.StatusNotFound {
 		t.Errorf("reused upload URL: HTTP %d, want 404", res.StatusCode)
 	}
@@ -273,6 +281,91 @@ func TestUploadExpiry(t *testing.T) {
 	}
 }
 
+// advanceReader advances the fake clock on its first Read, simulating a
+// transfer already in progress when the original TTL passes.
+type advanceReader struct {
+	r    io.Reader
+	env  *testEnv
+	d    time.Duration
+	done bool
+}
+
+func (a *advanceReader) Read(p []byte) (int, error) {
+	if !a.done {
+		a.env.advance(a.d)
+		a.done = true
+	}
+	return a.r.Read(p)
+}
+
+// TestUploadClaimExtendsExpiry checks that the TTL bounds only the window
+// before the transfer STARTS: a PUT claimed before the upload TTL expires
+// keeps streaming past it (the claim extends the capability's and the
+// pending request's expiry to maxUploadDuration), and the retry can still
+// complete the pending request. The handler is invoked directly (not via
+// the HTTP server) so the body read — and thus the clock advance — happens
+// strictly after the claim, with no client/server ordering race.
+func TestUploadClaimExtendsExpiry(t *testing.T) {
+	env := newTestEnv(t)
+	patch := []byte("patch bytes streaming slowly")
+	state, instructions, err := env.store.BeginUpload("alice", "org/app", "main", "base", false, []CommitMeta{metaFor(patch)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := strings.TrimPrefix(instructions[0].URL, env.url+UploadPath)
+
+	// The body reader advances the fake clock past the original upload TTL
+	// (5 min) while the PUT is already in progress — still within
+	// maxUploadDuration (10 min), so the transfer must succeed.
+	body := &advanceReader{r: bytes.NewReader(patch), env: env, d: DefaultUploadTTL + time.Minute}
+	req := httptest.NewRequest(http.MethodPut, UploadPath+token, body)
+	rec := httptest.NewRecorder()
+	env.store.UploadHandler(rec, req)
+	res := rec.Result()
+	readBody(t, res)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("in-progress upload past original TTL: HTTP %d, want 200", res.StatusCode)
+	}
+
+	// The pending request's expiry was extended too: the retry completes.
+	if _, _, err := env.store.CompleteUpload("alice", "org/app", state); err != nil {
+		t.Errorf("CompleteUpload after extended stream: %v", err)
+	}
+}
+
+// TestDataPlaneOriginValidation checks that the data-plane endpoints keep
+// Origin validation even without bearer auth: a browser cross-origin
+// request is rejected, a non-browser request (no Origin header) is allowed.
+func TestDataPlaneOriginValidation(t *testing.T) {
+	env := newTestEnv(t)
+	ins, err := env.store.BeginDownload("alice", "org/app", "pull", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := strings.TrimPrefix(ins.URL, env.url)
+
+	req, err := http.NewRequest(http.MethodGet, env.url+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "http://evil.example")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readBody(t, res)
+	if res.StatusCode != http.StatusForbidden {
+		t.Errorf("cross-origin download: HTTP %d, want 403", res.StatusCode)
+	}
+
+	// The same request without an Origin header is allowed (non-browser).
+	res = env.do(t, http.MethodGet, path, "", nil, -1)
+	readBody(t, res)
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("no-Origin download: HTTP %d, want 200", res.StatusCode)
+	}
+}
+
 func TestUploadNotYetUploaded(t *testing.T) {
 	env := newTestEnv(t)
 	patch := []byte("patch")
@@ -298,15 +391,9 @@ func TestDownloadFlow(t *testing.T) {
 	}
 	path := strings.TrimPrefix(ins.URL, env.url)
 
-	// Wrong token.
-	res := env.do(t, http.MethodGet, path, bobSecret, nil, -1)
-	if res.StatusCode != http.StatusForbidden {
-		t.Errorf("bob download: HTTP %d, want 403", res.StatusCode)
-	}
-	readBody(t, res)
-
-	// Correct download: bytes, digest header, nosniff, attachment.
-	res = env.do(t, http.MethodGet, path, aliceSecret, nil, -1)
+	// The capability URL is the sole credential: the download succeeds
+	// with no Authorization header at all.
+	res := env.do(t, http.MethodGet, path, "", nil, -1)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("download: HTTP %d", res.StatusCode)
 	}
@@ -325,7 +412,7 @@ func TestDownloadFlow(t *testing.T) {
 	}
 
 	// Single-use, and the artifact file is removed after serving.
-	res = env.do(t, http.MethodGet, path, aliceSecret, nil, -1)
+	res = env.do(t, http.MethodGet, path, "", nil, -1)
 	if res.StatusCode != http.StatusNotFound {
 		t.Errorf("reused download URL: HTTP %d, want 404", res.StatusCode)
 	}
@@ -389,8 +476,11 @@ func TestSweeper(t *testing.T) {
 		t.Fatalf("artifacts = %d, want 2", len(entries))
 	}
 
-	// Advance past both TTLs and sweep: everything goes.
-	env.advance(DefaultUploadTTL + time.Second)
+	// Advance past every TTL and sweep: everything goes. The claimed upload
+	// capability and its pending request were extended to maxUploadDuration
+	// at claim time, so the advance must clear that bound (which also
+	// covers DefaultUploadTTL and DefaultDownloadTTL).
+	env.advance(maxUploadDuration + time.Second)
 	env.store.Sweep()
 	entries, err = os.ReadDir(env.store.Dir())
 	if err != nil {

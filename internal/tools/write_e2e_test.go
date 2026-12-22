@@ -213,7 +213,9 @@ func (f *writeFixture) connect(t *testing.T, secret string) *mcp.ClientSession {
 	return cs
 }
 
-// httpDo performs a data-plane request with the given bearer secret.
+// httpDo performs a data-plane request. The secret parameter is retained
+// for call-site compatibility but ignored: the capability URL is the sole
+// credential, so no Authorization header is sent.
 func (f *writeFixture) httpDo(t *testing.T, method, url, secret string, body []byte) (int, []byte, http.Header) {
 	t.Helper()
 	var rdr io.Reader
@@ -224,7 +226,6 @@ func (f *writeFixture) httpDo(t *testing.T, method, url, secret string, body []b
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+secret)
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)
@@ -306,19 +307,21 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 			t.Fatalf("upload patch %d: HTTP %d", u.PatchIndex, code)
 		}
 	}
-	// A reader token cannot use the writer's upload URL. Use a fresh
-	// metadata request so the capability is unconsumed: a used URL 404s
-	// before the token binding is even checked, which would mask a broken
-	// binding.
+	// A stolen upload URL cannot inject arbitrary content: the bytes must
+	// match the sha256 declared in the authenticated MCP call that minted
+	// the capability. (The old cross-token bearer binding is gone by
+	// design — the capability URL is the sole credential — so this digest
+	// binding is the substitute guarantee.) Use a fresh metadata request
+	// so the capability is unconsumed.
 	reqFresh, res := callReadTool[tools.ApplyCommitsOutput](t, cs, "apply_commits", map[string]any{
 		"repo": "org/app", "branch": "feature/e2e", "base_sha": f.baseSHA, "commits": commitsMeta,
 	})
 	if res.IsError {
 		t.Fatalf("apply_commits fresh metadata error: %s", res.Content)
 	}
-	code, _, _ := f.httpDo(t, http.MethodPut, reqFresh.Uploads[0].URL, e2eReaderSecret, patches[0])
-	if code != http.StatusForbidden {
-		t.Errorf("reader using writer's fresh upload URL: HTTP %d, want 403", code)
+	code, _, _ := f.httpDo(t, http.MethodPut, reqFresh.Uploads[0].URL, "", []byte("forged bytes"))
+	if code != http.StatusBadRequest {
+		t.Errorf("forged upload bytes: HTTP %d, want 400", code)
 	}
 
 	// apply_commits step 2: retry with request_state.
@@ -473,12 +476,14 @@ func TestWriteTierACLDenial(t *testing.T) {
 	}
 }
 
-// TestDataPlaneAuth checks the data-plane endpoints directly: no bearer →
-// 401, unknown capability → 404, wrong method → 405.
+// TestDataPlaneAuth checks the data-plane endpoints directly: the
+// capability URL is the sole credential (no bearer required, no 401
+// layer), unknown capability → 404, wrong method → 405.
 func TestDataPlaneAuth(t *testing.T) {
 	f := newWriteFixture(t)
 
-	// No bearer token at all.
+	// No bearer token at all, unknown capability → 404: the capability
+	// lookup is the authentication.
 	req, err := http.NewRequest(http.MethodGet, f.url+"/dp/download/abc123", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -488,24 +493,24 @@ func TestDataPlaneAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	if res.StatusCode != http.StatusUnauthorized {
-		t.Errorf("no bearer: HTTP %d, want 401", res.StatusCode)
+	if res.StatusCode != http.StatusNotFound {
+		t.Errorf("no bearer, unknown capability: HTTP %d, want 404", res.StatusCode)
 	}
 
-	// Valid bearer, unknown capability token.
-	code, _, _ := f.httpDo(t, http.MethodGet, f.url+"/dp/download/"+strings.Repeat("0", 64), e2eWriterSecret, nil)
+	// Unknown capability token.
+	code, _, _ := f.httpDo(t, http.MethodGet, f.url+"/dp/download/"+strings.Repeat("0", 64), "", nil)
 	if code != http.StatusNotFound {
 		t.Errorf("unknown capability: HTTP %d, want 404", code)
 	}
 
 	// Wrong method on a real path shape.
-	code, _, _ = f.httpDo(t, http.MethodGet, f.url+"/dp/upload/"+strings.Repeat("0", 64), e2eWriterSecret, nil)
+	code, _, _ = f.httpDo(t, http.MethodGet, f.url+"/dp/upload/"+strings.Repeat("0", 64), "", nil)
 	if code != http.StatusMethodNotAllowed && code != http.StatusNotFound {
 		t.Errorf("GET on upload path: HTTP %d, want 405/404", code)
 	}
 
 	// Unknown paths 404.
-	code, _, _ = f.httpDo(t, http.MethodGet, f.url+"/nope", e2eWriterSecret, nil)
+	code, _, _ = f.httpDo(t, http.MethodGet, f.url+"/nope", "", nil)
 	if code != http.StatusNotFound {
 		t.Errorf("unknown path: HTTP %d, want 404", code)
 	}

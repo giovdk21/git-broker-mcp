@@ -64,8 +64,11 @@ type Deps struct {
 }
 
 // NewHandler builds the full HTTP handler: request dispatch between the MCP
-// endpoint and the data-plane endpoints, each behind the same bearer
-// auth + Origin validation middleware.
+// endpoint and the data-plane endpoints. The MCP endpoint sits behind bearer
+// auth + Origin validation; the data-plane endpoints sit behind Origin
+// validation only — the single-use capability URL in the path is their sole
+// credential, so connector-managed clients whose bearer secret is never
+// exposed to the agent can still stream transfers.
 //
 // One mcp.Server is constructed per configured token; the session factory
 // maps each new session to its token's server, so handlers can close over
@@ -97,8 +100,10 @@ func NewHandler(d *Deps) http.Handler {
 	var dpHandler http.Handler
 	if d.DataPlane != nil {
 		dpMux := http.NewServeMux()
-		dpMux.Handle(dataplane.UploadPath, d.Auth.Middleware(http.HandlerFunc(d.DataPlane.UploadHandler)))
-		dpMux.Handle(dataplane.DownloadPath, d.Auth.Middleware(http.HandlerFunc(d.DataPlane.DownloadHandler)))
+		// Data-plane endpoints: Origin validation only, no bearer auth —
+		// the capability URL is the credential (see dataplane package doc).
+		dpMux.Handle(dataplane.UploadPath, d.Auth.OriginMiddleware(http.HandlerFunc(d.DataPlane.UploadHandler)))
+		dpMux.Handle(dataplane.DownloadPath, d.Auth.OriginMiddleware(http.HandlerFunc(d.DataPlane.DownloadHandler)))
 		dpHandler = dpMux
 	}
 

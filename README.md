@@ -13,7 +13,10 @@ git ≥ 2.29) — shas are treated as opaque strings everywhere. Bulk data —
 patches, file contents, full diffs, tree archives — never flows through tool
 calls in either direction: tools carry metadata only and hand out single-use,
 short-lived capability URLs on a companion data plane, so the model's context
-stays small (see [docs/client-harness.md](docs/client-harness.md) for the
+stays small. The capability URL is the sole credential for those transfers
+(no bearer header needed), so connector-managed clients that never expose
+the token to the agent can still stream them (see
+[docs/client-harness.md](docs/client-harness.md) for the
 client contract; the agent skill in
 [`skills/git-broker-client`](skills/git-broker-client/SKILL.md) ships the
 `put`/`get` transfer tool, and

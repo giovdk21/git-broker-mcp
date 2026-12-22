@@ -11,12 +11,22 @@
 //
 // Security model:
 //   - Capability URLs are the credential: 256-bit random tokens, single-use,
-//     TTL-bound, and bound to token ID + repo + operation. Endpoints sit
-//     behind the same bearer auth + Origin validation as /mcp, and the
-//     capability's bound token ID must match the authenticated identity.
+//     TTL-bound, and bound to token ID + repo + operation. The data-plane
+//     endpoints sit behind Origin validation only (no bearer auth): the
+//     capability URL in the path is the sole credential, so clients whose
+//     MCP connector holds the bearer secret internally can still stream
+//     transfers. The bound token ID is recorded in the audit log.
+//   - The TTL bounds only the window between issuance and the START of the
+//     transfer: a download capability is consumed before the first byte is
+//     streamed, and an upload capability's expiry (and its pending
+//     request's) is extended to maxUploadDuration when the PUT is claimed,
+//     so a transfer already in progress never fails on TTL expiry.
 //   - Upload byte caps are enforced at the HTTP layer: oversized
 //     Content-Length is rejected up front and actual bytes read are capped,
-//     so chunked encoding cannot bypass the limit.
+//     so chunked encoding cannot bypass the limit. Uploaded bytes must
+//     match the sha256 declared in the authenticated MCP call, so a stolen
+//     upload URL cannot inject arbitrary content.
+//   - Rate limiting is per client IP across both endpoints.
 //   - Artifacts live in a broker-owned temp dir outside the scan roots,
 //     mode 0600, auto-reaped on use, TTL expiry, or invalidation.
 //   - sha256 is verified against declared metadata before anything is
@@ -31,6 +41,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -41,7 +52,6 @@ import (
 	"time"
 
 	"github.com/giovdk21/git-broker-mcp/internal/audit"
-	"github.com/giovdk21/git-broker-mcp/internal/auth"
 )
 
 // URL path prefixes for the companion endpoints. The capability token is the
@@ -58,7 +68,7 @@ const (
 	DefaultSweepInterval = 15 * time.Second
 )
 
-// Rate limit: per token ID, sliding window, across both endpoints.
+// Rate limit: per client IP, sliding window, across both endpoints.
 const (
 	rateWindow = time.Minute
 	rateMax    = 120
@@ -737,20 +747,27 @@ func extractToken(path, prefix string) (string, bool) {
 	return token, true
 }
 
-// UploadHandler serves PUT /dp/upload/<token>. It sits behind the same
-// bearer auth + Origin validation middleware as /mcp; the capability's bound
-// token ID must match the authenticated identity.
+// clientIP returns the request's remote IP (without port) for rate-limit
+// keying. Falls back to the raw RemoteAddr when it cannot be split.
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// UploadHandler serves PUT /dp/upload/<token>. The capability URL is the
+// sole credential (Origin validation is applied by the mounting middleware;
+// no bearer auth): the 256-bit single-use token in the path authorizes the
+// upload, and the uploaded bytes must match the sha256 declared in the
+// authenticated MCP call that minted the capability.
 func (s *Store) UploadHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPut {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	id, ok := auth.IdentityFrom(r.Context())
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if !s.limiter.allow(id.TokenID, s.now()) {
+	if !s.limiter.allow(clientIP(r), s.now()) {
 		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
@@ -767,11 +784,6 @@ func (s *Store) UploadHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upload URL is unknown, expired, or already used", http.StatusNotFound)
 		return
 	}
-	if cap.TokenID != id.TokenID {
-		s.mu.Unlock()
-		http.Error(w, "upload URL is bound to a different token", http.StatusForbidden)
-		return
-	}
 	if _, ok := s.pending[cap.RequestState]; !ok {
 		s.mu.Unlock()
 		http.Error(w, "upload request is no longer pending", http.StatusNotFound)
@@ -779,16 +791,42 @@ func (s *Store) UploadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	// Claim the capability atomically so no second PUT can pass this check
 	// while this one streams; the claim is revalidated before the artifact
-	// is published below.
+	// is published below. The claim also extends the capability's expiry
+	// (and its pending request's) to maxUploadDuration: the TTL bounds only
+	// the window before the transfer STARTS, so a stream already in
+	// progress never fails on TTL expiry.
+	origCapExpiry := cap.Expires
+	var origPendExpiry time.Time
 	cap.InProgress = true
+	cap.Expires = s.now().Add(maxUploadDuration)
+	if pend, ok := s.pending[cap.RequestState]; ok {
+		origPendExpiry = pend.Expires
+		pend.Expires = s.now().Add(maxUploadDuration)
+	}
 	s.mu.Unlock()
 	// Release the claim on every failure path; the success path consumes
-	// the capability instead.
+	// the capability instead. The expiry extension is rolled back so a
+	// failed transfer does not outlive the original TTL. The pending
+	// request's expiry is shared by all of its patch capabilities, so it
+	// is restored only when no sibling upload is still streaming.
 	claimed := true
 	defer func() {
 		if claimed {
 			s.mu.Lock()
 			cap.InProgress = false
+			cap.Expires = origCapExpiry
+			if pend, ok := s.pending[cap.RequestState]; ok && !origPendExpiry.IsZero() {
+				busy := false
+				for _, other := range pend.Caps {
+					if other.InProgress {
+						busy = true
+						break
+					}
+				}
+				if !busy {
+					pend.Expires = origPendExpiry
+				}
+			}
 			s.mu.Unlock()
 		}
 	}()
@@ -856,7 +894,7 @@ func (s *Store) UploadHandler(w http.ResponseWriter, r *http.Request) {
 		os.Remove(path)
 		s.invalidatePending(cap.RequestState)
 		s.auditLog(audit.Event{
-			Token: id.TokenID, Repo: cap.Repo, Tool: "dp_upload", Status: "error",
+			Token: cap.TokenID, Repo: cap.Repo, Tool: "dp_upload", Status: "error",
 			Params: map[string]any{"op": cap.Op, "patch_index": cap.PatchIndex, "capability": capabilityPrefix(cap.Token)},
 			Error:  "digest or size mismatch against declared metadata",
 		})
@@ -888,7 +926,7 @@ func (s *Store) UploadHandler(w http.ResponseWriter, r *http.Request) {
 	cap.Size = n
 	s.mu.Unlock()
 	s.auditLog(audit.Event{
-		Token: id.TokenID, Repo: cap.Repo, Tool: "dp_upload", Status: "ok",
+		Token: cap.TokenID, Repo: cap.Repo, Tool: "dp_upload", Status: "ok",
 		Params: map[string]any{
 			"op": cap.Op, "patch_index": cap.PatchIndex,
 			"sha256": gotSHA, "bytes": n, "capability": capabilityPrefix(cap.Token),
@@ -899,18 +937,16 @@ func (s *Store) UploadHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 // DownloadHandler serves GET /dp/download/<token>, streaming a generated
-// artifact exactly once.
+// artifact exactly once. The capability URL is the sole credential (Origin
+// validation is applied by the mounting middleware; no bearer auth). The
+// capability is consumed before the first byte is streamed, so the TTL
+// bounds only the window before the download STARTS.
 func (s *Store) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	id, ok := auth.IdentityFrom(r.Context())
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	if !s.limiter.allow(id.TokenID, s.now()) {
+	if !s.limiter.allow(clientIP(r), s.now()) {
 		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
@@ -925,11 +961,6 @@ func (s *Store) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 	if !ok || cap.Kind != KindDownload || cap.Used || s.now().After(cap.Expires) {
 		s.mu.Unlock()
 		http.Error(w, "download URL is unknown, expired, or already used", http.StatusNotFound)
-		return
-	}
-	if cap.TokenID != id.TokenID {
-		s.mu.Unlock()
-		http.Error(w, "download URL is bound to a different token", http.StatusForbidden)
 		return
 	}
 	// Single-use: consume before streaming.
@@ -956,7 +987,7 @@ func (s *Store) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-SHA256", cap.SHA256)
 	n, copyErr := io.Copy(w, f)
 	ev := audit.Event{
-		Token: id.TokenID, Repo: cap.Repo, Tool: "dp_download", Status: "ok",
+		Token: cap.TokenID, Repo: cap.Repo, Tool: "dp_download", Status: "ok",
 		Params: map[string]any{
 			"op": cap.Op, "sha256": cap.SHA256, "bytes": n,
 			"capability": capabilityPrefix(cap.Token),

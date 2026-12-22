@@ -27,8 +27,9 @@ shas, counts, statuses, and match/mismatch results.
    answers `status: "upload_required"` with a `request_state` and one
    single-use upload URL per patch (TTL ≈ 5 min).
 3. **Harness** streams each patch file from disk to its URL:
-   `PUT <url>` with the same `Authorization: Bearer <secret>` header,
-   raw bytes as the body.
+   `PUT <url>`, raw bytes as the body. **No `Authorization` header is
+   needed** — the capability URL is the sole credential (see Security
+   notes).
 4. Model retries `apply_commits` with `{repo, request_state}` (branch,
    base_sha, commits are ignored on retry — the server-side pending
    request is authoritative).
@@ -75,8 +76,9 @@ exploration.
    host default branch). The result carries `head_sha`, `head_tree_sha`, and
    a single-use `download` URL for the tar.gz (capped by
    `archive.upload_max_mb`).
-4. **Harness** streams the download (`GET`, bearer auth), verifies sha256
-   and size, and extracts the archive locally.
+4. **Harness** streams the download (`GET` — no auth header; the
+   capability URL is the credential), verifies sha256 and size, and
+   extracts the archive locally.
 5. Model commits the extracted tree as its own root commit and verifies its
    tree hash equals `head_tree_sha` (e.g. `git write-tree` after staging).
    Record `head_sha` as the `base_sha` bookkeeping for later
@@ -87,7 +89,8 @@ exploration.
 
 1. Model calls the tool; the result carries `download: {url, expires_at,
    sha256, size}` (TTL ≈ 60 s, single-use).
-2. **Harness** streams `GET <url>` (same bearer header) to a local file.
+2. **Harness** streams `GET <url>` (no auth header — the capability URL
+   is the credential) to a local file.
 3. Harness verifies the sha256 and size against the declared values,
    then hands the model only "saved to `<path>`, N bytes, sha256 verified".
 4. For `pull`: the harness applies the patch locally (`git apply`), commits,
@@ -96,12 +99,25 @@ exploration.
 ## Security notes for harness authors
 
 - Capability URLs are credentials: 256-bit random tokens, single-use,
-  TTL-bound, bound to token ID + repo + operation. Treat them like the
-  bearer secret; never log them in full.
+  TTL-bound, bound to token ID + repo + operation (server-side). Treat
+  them like the bearer secret; never log them in full.
+- **The capability URL is the sole credential for data-plane transfers** —
+  no `Authorization` header is required or checked on `/dp/upload/*` and
+  `/dp/download/*`. This lets connector-managed MCP clients (which hold
+  the bearer secret internally and never expose it to the agent) stream
+  transfers. `/mcp` itself still requires the bearer secret.
+- The TTL bounds only the window before the transfer **starts**: a
+  download capability is consumed before the first byte is streamed, and
+  an upload claim extends the capability's (and its pending request's)
+  expiry, so a transfer already in progress never fails on TTL expiry.
+- Data-plane endpoints keep Origin validation (browser cross-origin
+  requests are rejected) and are rate-limited per client IP.
+- Uploaded bytes must match the sha256 declared in the authenticated MCP
+  call, so a stolen upload URL cannot inject arbitrary content; audit
+  events record the capability's bound token ID, digest, and size — never
+  content, never full URLs.
 - Uploads are byte-capped at the HTTP layer; send exactly the declared
   size.
-- Data-plane endpoints sit behind the same bearer auth and Origin
-  validation as `/mcp`.
 
 ## Reference implementation
 
