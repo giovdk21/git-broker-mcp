@@ -122,7 +122,7 @@ func TestSkillHarnessPutGet(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := runPython(t, python, script, "put",
-		"--url", uploads[0].URL, "--secret", e2eWriterSecret, "--file", patchFile)
+		"--url", uploads[0].URL, "--file", patchFile)
 	if !strings.Contains(out, "HTTP 200") {
 		t.Fatalf("put did not report HTTP 200:\n%s", out)
 	}
@@ -136,7 +136,7 @@ func TestSkillHarnessPutGet(t *testing.T) {
 	}
 	outFile := filepath.Join(t.TempDir(), "out.bin")
 	runPython(t, python, script, "get",
-		"--url", dl.URL, "--secret", e2eWriterSecret,
+		"--url", dl.URL,
 		"--out", outFile, "--sha256", dl.SHA256, "--size", strconv.Itoa(int(dl.Size)))
 	got, err := os.ReadFile(outFile)
 	if err != nil {
