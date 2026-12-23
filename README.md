@@ -188,7 +188,7 @@ tools.
 
 **Run it against a disposable repo or a throwaway branch, never a real
 project branch** — the loop applies commits to the host branch and creates a
-local demo commit. It needs a write-tier token and a client clone whose
+local demo commit. It needs a commit-tier token (`read+commit` or higher) and a client clone whose
 content matches the host branch tip:
 
 ```sh

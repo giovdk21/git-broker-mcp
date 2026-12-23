@@ -39,8 +39,8 @@ Minimal example:
 | `forge_overrides` | none | Map of lowercased origin hostname → `"github"`/`"gitlab"`/`"none"`; wins over heuristics (self-hosted forges). Not managed by the config editor |
 | `host_identity.name` / `.email` | required | Git author identity for host-side commits. The config editor prefills both from the broker HOME's `git config --global user.name` / `user.email` when creating a new config (fallback: `Host Broker <broker@host.local>`) |
 | `tokens.<id>.secret` | required | Bearer credential, ≥ 16 chars; `<id>` is the audit-log identity |
-| `tokens.<id>.repos` | required | Map of repo ID → `"read"` / `"read+write"` / `"read+write+merge"`; must be non-empty |
-| `tokens.<id>.push.allow` | all branches | Glob list of branches a write token may push |
+| `tokens.<id>.repos` | required | Map of repo ID → `"read"` / `"read+commit"` / `"read+commit+push"` / `"read+commit+push+merge"`; must be non-empty |
+| `tokens.<id>.push.allow` | all branches | Glob list of branches a push-tier token may push |
 | `tokens.<id>.push.deny` | `["main", "master"]` | Protected branches; explicit `[]` protects nothing |
 | `audit.path` | required | JSONL audit log path (parent dirs created, mode `0600`) |
 | `git.binary` | PATH lookup | Absolute path override; `.exe` suffix auto-tried on Windows |

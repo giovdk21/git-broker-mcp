@@ -75,11 +75,14 @@ All git operations go through the broker's MCP tools with `repo: <id>` from
 the link file:
 
 - Read tier: `status`, `log`, `diff`, `show_file`, `list_branches`, `fetch`,
-  `verify`, `ci_status`, `list_prs`, `pr_comments`, `clone_repo`.
-- Write tier: `apply_commits`, `bootstrap_import`, `push`, `pull`,
-  `switch_branch`, `create_branch`, `add_pr_comment`.
-- Merge tier: `create_pr` / `create_mr`, `update_pr`, `pr_status`,
-  `approve_pr`, `merge_pr`.
+  `verify`, `ci_status`, `list_prs`, `pr_comments`, `pr_status`, `pull`,
+  `clone_repo`.
+- Commit tier (`read+commit`): `apply_commits`, `bootstrap_import`,
+  `switch_branch`, `create_branch` — mutate the host clone, never origin.
+- Push tier (`read+commit+push`): `push`, `add_pr_comment` — spend host
+  credentials against origin/forge.
+- Merge tier (`read+commit+push+merge`): `create_pr` / `create_mr`,
+  `update_pr`, `approve_pr`, `merge_pr`.
 
 Rules:
 
