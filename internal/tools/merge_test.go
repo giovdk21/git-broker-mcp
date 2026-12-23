@@ -62,8 +62,8 @@ func forgeTokens() []acl.TokenConfig {
 	}
 	return []acl.TokenConfig{
 		{ID: "reader", Repos: grants("read")},
-		{ID: "writer", Repos: grants("read+write")},
-		{ID: "merger", Repos: grants("read+write+merge")},
+		{ID: "writer", Repos: grants("read+commit+push")},
+		{ID: "merger", Repos: grants("read+commit+push+merge")},
 	}
 }
 
@@ -231,23 +231,23 @@ func TestForgeToolACL(t *testing.T) {
 		CreatePRInput{repoInput: repo, Title: "t", SourceBranch: "a", TargetBranch: "b"})
 	wantCode(t, err, CodeAuthzDenied)
 
-	// write token cannot merge.
+	// push-tier token cannot merge.
 	_, err = callTool(t, withGuard(d, "writer", "merge_pr", acl.TierMerge,
 		func(in MergePRInput) string { return in.Repo }, nil,
 		mergePRTool(d, "writer")),
 		MergePRInput{repoInput: repo, Number: 5})
 	wantCode(t, err, CodeAuthzDenied)
 
-	// read token cannot post comments (write-tier mutation).
-	_, err = callTool(t, withGuard(d, "reader", "add_pr_comment", acl.TierWrite,
+	// read token cannot post comments (push-tier mutation).
+	_, err = callTool(t, withGuard(d, "reader", "add_pr_comment", acl.TierPush,
 		func(in AddPRCommentInput) string { return in.Repo }, nil,
 		addPRCommentTool(d, "reader")),
 		AddPRCommentInput{repoInput: repo, Number: 5, Body: "hi"})
 	wantCode(t, err, CodeAuthzDenied)
 
-	// write token can post comments.
+	// push-tier token can post comments.
 	fakecli.WriteResp(t, dir, 1, "", "", 0)
-	_, err = callTool(t, withGuard(d, "writer", "add_pr_comment", acl.TierWrite,
+	_, err = callTool(t, withGuard(d, "writer", "add_pr_comment", acl.TierPush,
 		func(in AddPRCommentInput) string { return in.Repo }, nil,
 		addPRCommentTool(d, "writer")),
 		AddPRCommentInput{repoInput: repo, Number: 5, Body: "hi"})
@@ -829,7 +829,7 @@ func TestForgeAuditParams(t *testing.T) {
 	fakecli.WriteResp(t, dir, 1, `{"number":5,"title":"t","state":"OPEN","url":"u","isDraft":false,
 		"headRefName":"a","baseRefName":"b","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN",
 		"reviewDecision":"APPROVED","statusCheckRollup":[]}`, "", 0)
-	_, err := callTool(t, withGuard(d, "merger", "pr_status", acl.TierMerge,
+	_, err := callTool(t, withGuard(d, "merger", "pr_status", acl.TierRead,
 		func(in PRStatusInput) string { return in.Repo },
 		func(in PRStatusInput) map[string]any {
 			return d.forgeParams(in.Repo, map[string]any{"number": in.Number})

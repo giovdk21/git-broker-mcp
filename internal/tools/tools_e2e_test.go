@@ -71,7 +71,7 @@ func newFixture(t *testing.T) *fixture {
 
 	aclDB, err := acl.New([]acl.TokenConfig{
 		{ID: "reader", Repos: map[string]string{"org/app": "read"}},
-		{ID: "writer", Repos: map[string]string{"org/app": "read+write", "org/other": "read"}},
+		{ID: "writer", Repos: map[string]string{"org/app": "read+commit", "org/other": "read"}},
 	})
 	if err != nil {
 		t.Fatalf("acl.New: %v", err)
@@ -167,7 +167,7 @@ func TestListReposEndToEnd(t *testing.T) {
 	for _, r := range out.Repos {
 		tiers[r.ID] = r.Tier
 	}
-	if tiers["org/app"] != "read+write" || tiers["org/other"] != "read" {
+	if tiers["org/app"] != "read+commit" || tiers["org/other"] != "read" {
 		t.Errorf("writer: unexpected tiers: %v", tiers)
 	}
 

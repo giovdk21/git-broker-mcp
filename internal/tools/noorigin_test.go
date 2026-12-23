@@ -58,7 +58,7 @@ func newNoOriginDeps(t *testing.T) (*Deps, string) {
 	dir := filepath.Join(root, "local", "app")
 	initRepo(t, dir, "") // real repo, no origin (helper in read_tools_test.go)
 	d := newScannedDeps(t, root, []acl.TokenConfig{
-		{ID: "writer", Repos: map[string]string{"local/app": "read+write"}},
+		{ID: "writer", Repos: map[string]string{"local/app": "read+commit+push"}},
 	})
 	return d, dir
 }
@@ -160,7 +160,7 @@ func TestListReposDefaultBranchUnborn(t *testing.T) {
 		t.Fatalf("test setup: symbolic-ref = %q, want trunk", want)
 	}
 	d := newScannedDeps(t, root, []acl.TokenConfig{
-		{ID: "writer", Repos: map[string]string{"local/empty": "read+write"}},
+		{ID: "writer", Repos: map[string]string{"local/empty": "read+commit+push"}},
 	})
 	out, err := callTool(t, listRepos(d, "writer"), ListReposInput{})
 	if err != nil {

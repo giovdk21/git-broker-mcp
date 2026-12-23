@@ -233,7 +233,7 @@ func newArchiveDeps(t *testing.T) (*Deps, *dpEnv, string, *strings.Builder) {
 	gitOut(t, dir, "config", "user.name", "Test User")
 	gitOut(t, dir, "config", "user.email", "test@example.com")
 	d := newScannedDeps(t, root, []acl.TokenConfig{
-		{ID: "writer", Repos: map[string]string{"local/app": "read+write"}},
+		{ID: "writer", Repos: map[string]string{"local/app": "read+commit"}},
 		{ID: "reader", Repos: map[string]string{"local/app": "read"}},
 	})
 	auditBuf := &strings.Builder{}

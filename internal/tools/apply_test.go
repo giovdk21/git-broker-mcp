@@ -153,13 +153,13 @@ func newWriteDeps(t *testing.T, root string, tokens []acl.TokenConfig) (*Deps, *
 	}, auditBuf, env
 }
 
-// writerTokens returns the standard write-tier token set: "writer" with
-// read+write on org/app and feature/* push rules.
+// writerTokens returns the standard commit-tier token set: "writer" with
+// read+commit on org/app and feature/* push rules.
 func writerTokens() []acl.TokenConfig {
 	return []acl.TokenConfig{
 		{
 			ID:    "writer",
-			Repos: map[string]string{"org/app": "read+write"},
+			Repos: map[string]string{"org/app": "read+commit"},
 			Push:  &acl.PushConfig{Allow: []string{"feature/*"}},
 		},
 	}

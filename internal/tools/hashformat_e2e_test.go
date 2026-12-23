@@ -16,7 +16,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/tools"
 )
 
-// Hash-format verification: the full read+write loop against
+// Hash-format verification: the full read+commit+push loop against
 // a real sha256 repo (git init --object-format=sha256, git >= 2.29; skipped
 // with a clear message on older git). Every parser of git output must stay
 // format-agnostic — shas are opaque strings, never parsed by length. This

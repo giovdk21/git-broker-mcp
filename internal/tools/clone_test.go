@@ -23,7 +23,7 @@ func newCloneDeps(t *testing.T) (*Deps, *dpEnv, string) {
 	dir := filepath.Join(root, "local", "app")
 	initRepo(t, dir, "") // real repo, branch main, one commit, no origin
 	d := newScannedDeps(t, root, []acl.TokenConfig{
-		{ID: "writer", Repos: map[string]string{"local/app": "read+write"}},
+		{ID: "writer", Repos: map[string]string{"local/app": "read+commit"}},
 		{ID: "reader", Repos: map[string]string{"local/app": "read"}},
 	})
 	dp := newDPEnv(t, d.Audit, "writer", "reader")

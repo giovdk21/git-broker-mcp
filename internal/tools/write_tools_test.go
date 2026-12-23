@@ -55,12 +55,12 @@ func pushTokens() []acl.TokenConfig {
 	return []acl.TokenConfig{
 		{
 			ID:    "writer",
-			Repos: map[string]string{"org/app": "read+write"},
+			Repos: map[string]string{"org/app": "read+commit+push"},
 			Push:  &acl.PushConfig{Allow: []string{"feature/*"}},
 		},
 		{
 			ID:    "agent",
-			Repos: map[string]string{"org/app": "read+write"},
+			Repos: map[string]string{"org/app": "read+commit+push"},
 			Push:  &acl.PushConfig{Allow: []string{"agent/*"}},
 		},
 	}
@@ -100,7 +100,7 @@ func TestPushDeniedByRules(t *testing.T) {
 	// isolates deny-list enforcement from allow-list enforcement.
 	tokens := append(pushTokens(), acl.TokenConfig{
 		ID:    "broadwriter",
-		Repos: map[string]string{"org/app": "read+write"},
+		Repos: map[string]string{"org/app": "read+commit+push"},
 		Push:  &acl.PushConfig{Allow: []string{"*"}},
 	})
 	d, _ := f.deps(t, tokens...)

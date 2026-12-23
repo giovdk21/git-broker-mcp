@@ -135,7 +135,7 @@ func newWriteFixtureFormat(t *testing.T, objectFormat string) *writeFixture {
 	aclDB, err := acl.New([]acl.TokenConfig{
 		{
 			ID:    "writer",
-			Repos: map[string]string{"org/app": "read+write"},
+			Repos: map[string]string{"org/app": "read+commit+push"},
 			Push:  &acl.PushConfig{Allow: []string{"feature/*"}},
 		},
 		{ID: "reader", Repos: map[string]string{"org/app": "read"}},
@@ -450,12 +450,15 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 	}
 }
 
-// TestWriteTierACLDenial checks that a read-tier token cannot use write tools.
+// TestWriteTierACLDenial checks that a read-tier token cannot use
+// commit-tier or push-tier tools. (pull moved to read tier in phase 9 —
+// it is read-only on the host; see tier_split_test.go for the full
+// four-tier boundary matrix.)
 func TestWriteTierACLDenial(t *testing.T) {
 	f := newWriteFixture(t)
 	cs := f.connect(t, e2eReaderSecret)
 
-	for _, tool := range []string{"apply_commits", "push", "pull", "switch_branch", "create_branch"} {
+	for _, tool := range []string{"apply_commits", "push", "switch_branch", "create_branch", "bootstrap_import"} {
 		_, res := callReadTool[json.RawMessage](t, cs, tool, map[string]any{
 			"repo": "org/app", "branch": "feature/x", "base_sha": f.baseSHA,
 			"commits": []map[string]any{{
