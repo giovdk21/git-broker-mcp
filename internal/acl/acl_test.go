@@ -7,10 +7,11 @@ import (
 
 func TestParseTier(t *testing.T) {
 	valid := map[string]Tier{
-		"read":             TierRead,
-		"read+write":       TierWrite,
-		"read+write+merge": TierMerge,
-		" read ":           TierRead,
+		"read":                   TierRead,
+		"read+commit":            TierCommit,
+		"read+commit+push":       TierPush,
+		"read+commit+push+merge": TierMerge,
+		" read ":                 TierRead,
 	}
 	for s, want := range valid {
 		got, err := ParseTier(s)
@@ -18,7 +19,8 @@ func TestParseTier(t *testing.T) {
 			t.Errorf("ParseTier(%q) = %v, %v; want %v, nil", s, got, err, want)
 		}
 	}
-	for _, s := range []string{"", "write", "read+merge", "admin", "READ"} {
+	// Old three-tier strings are rejected (fail-loud, pre-release project).
+	for _, s := range []string{"", "write", "read+write", "read+write+merge", "read+merge", "commit", "push", "merge", "admin", "READ"} {
 		if _, err := ParseTier(s); err == nil {
 			t.Errorf("ParseTier(%q): expected error, got nil", s)
 		}
@@ -29,16 +31,23 @@ func TestTierOrdering(t *testing.T) {
 	if !TierRead.Allows(TierRead) {
 		t.Error("read should allow read")
 	}
-	if TierRead.Allows(TierWrite) {
-		t.Error("read should not allow write")
+	if TierRead.Allows(TierCommit) {
+		t.Error("read should not allow commit")
 	}
-	if !TierWrite.Allows(TierRead) || !TierWrite.Allows(TierWrite) {
-		t.Error("write should allow read and write")
+	if !TierCommit.Allows(TierRead) || !TierCommit.Allows(TierCommit) {
+		t.Error("commit should allow read and commit")
 	}
-	if TierWrite.Allows(TierMerge) {
-		t.Error("write should not allow merge")
+	if TierCommit.Allows(TierPush) {
+		t.Error("commit should not allow push")
 	}
-	if !TierMerge.Allows(TierMerge) || !TierMerge.Allows(TierRead) {
+	if !TierPush.Allows(TierCommit) || !TierPush.Allows(TierPush) || !TierPush.Allows(TierRead) {
+		t.Error("push should allow read, commit, and push")
+	}
+	if TierPush.Allows(TierMerge) {
+		t.Error("push should not allow merge")
+	}
+	if !TierMerge.Allows(TierMerge) || !TierMerge.Allows(TierPush) ||
+		!TierMerge.Allows(TierCommit) || !TierMerge.Allows(TierRead) {
 		t.Error("merge should allow everything")
 	}
 	if TierNone.Allows(TierRead) {
@@ -48,10 +57,20 @@ func TestTierOrdering(t *testing.T) {
 
 func TestTierString(t *testing.T) {
 	for tier, want := range map[Tier]string{
-		TierNone: "none", TierRead: "read", TierWrite: "read+write", TierMerge: "read+write+merge",
+		TierNone: "none", TierRead: "read", TierCommit: "read+commit",
+		TierPush: "read+commit+push", TierMerge: "read+commit+push+merge",
 	} {
 		if got := tier.String(); got != want {
 			t.Errorf("Tier(%d).String() = %q, want %q", tier, got, want)
+		}
+	}
+}
+
+func TestTierStringRoundTrip(t *testing.T) {
+	for _, tier := range []Tier{TierRead, TierCommit, TierPush, TierMerge} {
+		got, err := ParseTier(tier.String())
+		if err != nil || got != tier {
+			t.Errorf("ParseTier(%q) = %v, %v; want %v, nil", tier.String(), got, err, tier)
 		}
 	}
 }
@@ -60,8 +79,8 @@ func newTestACL(t *testing.T) *ACL {
 	t.Helper()
 	a, err := New([]TokenConfig{
 		{ID: "reader", Repos: map[string]string{"org/app": "read"}},
-		{ID: "writer", Repos: map[string]string{"org/app": "read+write", "org/infra": "read+write+merge"}},
-		{ID: "pusher", Repos: map[string]string{"org/app": "read+write"},
+		{ID: "committer", Repos: map[string]string{"org/app": "read+commit", "org/infra": "read+commit+push+merge"}},
+		{ID: "pusher", Repos: map[string]string{"org/app": "read+commit+push"},
 			Push: &PushConfig{Allow: []string{"feature/*", "agent/**"}, Deny: []string{"main", "master"}}},
 	})
 	if err != nil {
@@ -78,12 +97,17 @@ func TestAuthorizeMatrix(t *testing.T) {
 		want        bool
 	}{
 		{"reader", "org/app", TierRead, true},
-		{"reader", "org/app", TierWrite, false},
+		{"reader", "org/app", TierCommit, false},
 		{"reader", "org/other", TierRead, false},
-		{"writer", "org/app", TierWrite, true},
-		{"writer", "org/app", TierMerge, false},
-		{"writer", "org/infra", TierMerge, true},
-		{"writer", "org/infra", TierRead, true},
+		{"committer", "org/app", TierCommit, true},
+		{"committer", "org/app", TierPush, false},
+		{"committer", "org/app", TierMerge, false},
+		{"committer", "org/infra", TierMerge, true},
+		{"committer", "org/infra", TierPush, true},
+		{"committer", "org/infra", TierRead, true},
+		{"pusher", "org/app", TierPush, true},
+		{"pusher", "org/app", TierMerge, false},
+		{"pusher", "org/app", TierCommit, true},
 		{"nosuchtoken", "org/app", TierRead, false},
 		{"reader", "org/app", TierNone, false},
 	}
@@ -96,15 +120,15 @@ func TestAuthorizeMatrix(t *testing.T) {
 
 func TestCheckPushDefaults(t *testing.T) {
 	a := newTestACL(t)
-	// "writer" has no explicit push rules: main/master denied, rest allowed.
+	// "committer" has no explicit push rules: main/master denied, rest allowed.
 	for _, branch := range []string{"main", "master"} {
-		if err := a.CheckPush("writer", branch); err == nil {
-			t.Errorf("CheckPush(writer, %q): expected denial", branch)
+		if err := a.CheckPush("committer", branch); err == nil {
+			t.Errorf("CheckPush(committer, %q): expected denial", branch)
 		}
 	}
 	for _, branch := range []string{"feature/x", "agent/y", "dev"} {
-		if err := a.CheckPush("writer", branch); err != nil {
-			t.Errorf("CheckPush(writer, %q): unexpected denial: %v", branch, err)
+		if err := a.CheckPush("committer", branch); err != nil {
+			t.Errorf("CheckPush(committer, %q): unexpected denial: %v", branch, err)
 		}
 	}
 }
@@ -136,6 +160,13 @@ func TestNewErrors(t *testing.T) {
 	if _, err := New([]TokenConfig{{ID: "a", Repos: map[string]string{"r": "bogus"}}}); err == nil {
 		t.Error("invalid tier: expected error")
 	}
+	// Old tier strings fail loud.
+	if _, err := New([]TokenConfig{{ID: "a", Repos: map[string]string{"r": "read+write"}}}); err == nil {
+		t.Error("old tier string read+write: expected error")
+	}
+	if _, err := New([]TokenConfig{{ID: "a", Repos: map[string]string{"r": "read+write+merge"}}}); err == nil {
+		t.Error("old tier string read+write+merge: expected error")
+	}
 	if _, err := New([]TokenConfig{
 		{ID: "a", Repos: map[string]string{"r": "read"}},
 		{ID: "a", Repos: map[string]string{"r": "read"}},
@@ -151,7 +182,7 @@ func TestNewErrors(t *testing.T) {
 func TestTokenIDsSorted(t *testing.T) {
 	a := newTestACL(t)
 	ids := a.TokenIDs()
-	want := []string{"pusher", "reader", "writer"}
+	want := []string{"committer", "pusher", "reader"}
 	if len(ids) != len(want) {
 		t.Fatalf("TokenIDs() = %v, want %v", ids, want)
 	}

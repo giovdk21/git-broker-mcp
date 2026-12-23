@@ -1,6 +1,7 @@
-// Package acl implements the per-token permission tiers (read < read+write <
-// read+write+merge) and the branch push-rule engine. Push-rule enforcement
-// happens in the push tool (internal/tools); the engine itself lives here.
+// Package acl implements the per-token permission tiers (read < read+commit <
+// read+commit+push < read+commit+push+merge) and the branch push-rule engine.
+// Push-rule enforcement happens in the push tool (internal/tools); the engine
+// itself lives here.
 package acl
 
 import (
@@ -17,7 +18,8 @@ type Tier int
 const (
 	TierNone Tier = iota
 	TierRead
-	TierWrite
+	TierCommit
+	TierPush
 	TierMerge
 )
 
@@ -26,12 +28,14 @@ func ParseTier(s string) (Tier, error) {
 	switch strings.TrimSpace(s) {
 	case "read":
 		return TierRead, nil
-	case "read+write":
-		return TierWrite, nil
-	case "read+write+merge":
+	case "read+commit":
+		return TierCommit, nil
+	case "read+commit+push":
+		return TierPush, nil
+	case "read+commit+push+merge":
 		return TierMerge, nil
 	default:
-		return TierNone, fmt.Errorf("invalid tier %q: must be read, read+write, or read+write+merge", s)
+		return TierNone, fmt.Errorf("invalid tier %q: must be read, read+commit, read+commit+push, or read+commit+push+merge", s)
 	}
 }
 
@@ -39,10 +43,12 @@ func (t Tier) String() string {
 	switch t {
 	case TierRead:
 		return "read"
-	case TierWrite:
-		return "read+write"
+	case TierCommit:
+		return "read+commit"
+	case TierPush:
+		return "read+commit+push"
 	case TierMerge:
-		return "read+write+merge"
+		return "read+commit+push+merge"
 	default:
 		return "none"
 	}
