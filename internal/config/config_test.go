@@ -35,7 +35,7 @@ func validConfig(t *testing.T) *Config {
 			},
 			"agent-ci": {
 				Secret: "ci-secret-000000002",
-				Repos:  map[string]string{"org/app": "read+write+merge"},
+				Repos:  map[string]string{"org/app": "read+commit+push+merge"},
 				Push: &PushRules{
 					Allow: []string{"feature/*", "agent/**"},
 					Deny:  []string{"main", "master"},
@@ -163,6 +163,16 @@ func TestValidateFailures(t *testing.T) {
 		{"bad tier", func(c *Config) {
 			tok := c.Tokens["agent-ci"]
 			tok.Repos = map[string]string{"org/app": "admin"}
+			c.Tokens["agent-ci"] = tok
+		}, "invalid tier"},
+		{"old tier read+write", func(c *Config) {
+			tok := c.Tokens["agent-ci"]
+			tok.Repos = map[string]string{"org/app": "read+write"}
+			c.Tokens["agent-ci"] = tok
+		}, "invalid tier"},
+		{"old tier read+write+merge", func(c *Config) {
+			tok := c.Tokens["agent-ci"]
+			tok.Repos = map[string]string{"org/app": "read+write+merge"}
 			c.Tokens["agent-ci"] = tok
 		}, "invalid tier"},
 		{"bad push glob", func(c *Config) {

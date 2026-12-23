@@ -253,8 +253,9 @@
     <p class="hint" id="scan-status"></p>
     <div class="legend">
       <span><strong>read</strong> — view the repo: status, log, diff, file contents, branches</span>
-      <span><strong>write</strong> — everything in read, plus commit &amp; push changes</span>
-      <span><strong>merge</strong> — everything in write, plus create / approve / merge PRs &amp; MRs</span>
+      <span><strong>commit</strong> — everything in read, plus commit &amp; branch on the host clone (no push)</span>
+      <span><strong>push</strong> — everything in commit, plus push to origin &amp; comment on PRs</span>
+      <span><strong>merge</strong> — everything in push, plus create / approve / merge PRs &amp; MRs</span>
     </div>
     <div class="bulk-bar" id="bulk-bar" hidden>
       <span>Bulk set for all repos:</span>
@@ -262,8 +263,9 @@
       <select id="bulk-tier">
         <option value="">no access</option>
         <option value="read">read</option>
-        <option value="read+write">read+write</option>
-        <option value="read+write+merge">read+write+merge</option>
+        <option value="read+commit">read+commit</option>
+        <option value="read+commit+push">read+commit+push</option>
+        <option value="read+commit+push+merge">read+commit+push+merge</option>
       </select>
       <button type="button" class="small" id="bulk-apply">Apply</button>
     </div>
@@ -397,30 +399,35 @@ $('theme-toggle').addEventListener('click', () => {
 });
 applyTheme();
 
-/* ---------- tier helpers (hierarchy: write ⇒ read, merge ⇒ write+read) ---------- */
+/* ---------- tier helpers (hierarchy: commit ⇒ read, push ⇒ commit+read, merge ⇒ push+commit+read) ---------- */
 function permsOfTier(tier) {
   return {
     read: !!tier,
-    write: tier === 'read+write' || tier === 'read+write+merge',
-    merge: tier === 'read+write+merge',
+    commit: tier === 'read+commit' || tier === 'read+commit+push' || tier === 'read+commit+push+merge',
+    push: tier === 'read+commit+push' || tier === 'read+commit+push+merge',
+    merge: tier === 'read+commit+push+merge',
   };
 }
 function tierOfPerms(p) {
-  if (p.merge) return 'read+write+merge';
-  if (p.write) return 'read+write';
+  if (p.merge) return 'read+commit+push+merge';
+  if (p.push) return 'read+commit+push';
+  if (p.commit) return 'read+commit';
   if (p.read) return 'read';
   return null;
 }
 function setPerm(perms, perm, checked) {
   if (perm === 'read') {
     perms.read = checked;
-    if (!checked) { perms.write = false; perms.merge = false; }
-  } else if (perm === 'write') {
-    perms.write = checked;
-    if (checked) perms.read = true; else perms.merge = false;
+    if (!checked) { perms.commit = false; perms.push = false; perms.merge = false; }
+  } else if (perm === 'commit') {
+    perms.commit = checked;
+    if (checked) perms.read = true; else { perms.push = false; perms.merge = false; }
+  } else if (perm === 'push') {
+    perms.push = checked;
+    if (checked) { perms.commit = true; perms.read = true; } else perms.merge = false;
   } else if (perm === 'merge') {
     perms.merge = checked;
-    if (checked) { perms.write = true; perms.read = true; }
+    if (checked) { perms.push = true; perms.commit = true; perms.read = true; }
   }
 }
 
@@ -804,7 +811,7 @@ function renderRepos() {
       tname.className = 'tname';
       tname.textContent = t.id;
       group.appendChild(tname);
-      for (const perm of ['read', 'write', 'merge']) {
+      for (const perm of ['read', 'commit', 'push', 'merge']) {
         const label = document.createElement('label');
         const cb = document.createElement('input');
         cb.type = 'checkbox'; cb.checked = perms[perm];

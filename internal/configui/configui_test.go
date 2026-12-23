@@ -63,7 +63,7 @@ func richConfig(t *testing.T, root string) *config.Config {
 		Tokens: map[string]config.Token{
 			"agent-trusted": {
 				Secret: "trusted-secret-0123456789abcdef",
-				Repos:  map[string]string{"org/app": "read+write+merge"},
+				Repos:  map[string]string{"org/app": "read+commit+push+merge"},
 				Push:   &config.PushRules{Allow: []string{"feature/*"}, Deny: []string{}},
 			},
 			"agent-readonly": {
@@ -194,7 +194,7 @@ func validSaveRequest(t *testing.T, root, repoID string) saveRequest {
 	return saveRequest{
 		Roots:  []string{root},
 		Tokens: []tokenState{{ID: "agent-1", Secret: "0123456789abcdef0123456789abcdef"}},
-		Grants: map[string]map[string]string{repoID: {"agent-1": "read+write"}},
+		Grants: map[string]map[string]string{repoID: {"agent-1": "read+commit"}},
 		Advanced: advancedState{
 			Listen:    "127.0.0.1:8765",
 			Endpoint:  "/mcp",
@@ -237,7 +237,7 @@ func TestPageRendersLoadedConfig(t *testing.T) {
 	}
 	// Grants inverted to repo → token → tier.
 	wantGrants := map[string]map[string]string{
-		"org/app": {"agent-trusted": "read+write+merge", "agent-readonly": "read"},
+		"org/app": {"agent-trusted": "read+commit+push+merge", "agent-readonly": "read"},
 	}
 	if !reflect.DeepEqual(st.Grants, wantGrants) {
 		t.Errorf("grants = %+v, want %+v", st.Grants, wantGrants)
@@ -364,11 +364,11 @@ func TestSaveAppliesEdits(t *testing.T) {
 	st := extractState(t, html)
 	req := saveRequestFromState(st)
 
-	// Edits: downgrade agent-trusted to read+write, remove agent-readonly
+	// Edits: downgrade agent-trusted to read+commit, remove agent-readonly
 	// entirely (the schema rejects grant-less tokens — revoking all of a
 	// token's access means removing the token), add a new token with a
 	// client-generated secret.
-	req.Grants["org/app"]["agent-trusted"] = "read+write"
+	req.Grants["org/app"]["agent-trusted"] = "read+commit"
 	delete(req.Grants["org/app"], "agent-readonly")
 	kept := req.Tokens[:0]
 	for _, tk := range req.Tokens {
@@ -389,8 +389,8 @@ func TestSaveAppliesEdits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got := after.Tokens["agent-trusted"].Repos["org/app"]; got != "read+write" {
-		t.Errorf("agent-trusted tier = %q, want read+write", got)
+	if got := after.Tokens["agent-trusted"].Repos["org/app"]; got != "read+commit" {
+		t.Errorf("agent-trusted tier = %q, want read+commit", got)
 	}
 	if _, ok := after.Tokens["agent-readonly"]; ok {
 		t.Error("agent-readonly should have been removed")
@@ -448,7 +448,7 @@ func TestMissingConfigCreatedOnSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("created config does not load: %v", err)
 	}
-	if loaded.Tokens["agent-1"].Repos["org/app"] != "read+write" {
+	if loaded.Tokens["agent-1"].Repos["org/app"] != "read+commit" {
 		t.Errorf("created config tokens = %+v", loaded.Tokens)
 	}
 	if runtime.GOOS != "windows" {
@@ -889,5 +889,64 @@ func TestHostIdentityHintPrefill(t *testing.T) {
 	}
 	if s4.cfg.HostIdentity.Name != "Stored Name" || s4.cfg.HostIdentity.Email != "stored@example.com" {
 		t.Errorf("identity = %+v, want stored identity (hint ignored)", s4.cfg.HostIdentity)
+	}
+}
+
+// TestPageFourTierUI locks the phase-9 four-tier checkbox hierarchy in the
+// rendered page: four permission checkboxes (read/commit/push/merge), the
+// four new tier strings in the bulk setter, and no leftover three-tier
+// strings anywhere in the page.
+func TestPageFourTierUI(t *testing.T) {
+	root := t.TempDir()
+	fakeRepo(t, root, "org/app", "git@github.com:org/app.git")
+	cfg := richConfig(t, root)
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	s, _ := newTestServer(t, path, nil)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	code, html := get(t, pageURL(s, ts))
+	if code != http.StatusOK {
+		t.Fatalf("GET page: HTTP %d", code)
+	}
+
+	// The four new tier strings appear in the bulk setter dropdown.
+	for _, tier := range []string{"read", "read+commit", "read+commit+push", "read+commit+push+merge"} {
+		if !strings.Contains(html, `value="`+tier+`"`) {
+			t.Errorf("bulk setter missing option %q", tier)
+		}
+	}
+
+	// The checkbox rendering loop iterates the four permissions.
+	if !strings.Contains(html, `['read', 'commit', 'push', 'merge']`) {
+		t.Error("checkbox loop does not iterate [read, commit, push, merge]")
+	}
+
+	// The JS tier helpers know all four tiers.
+	for _, fn := range []string{"permsOfTier", "tierOfPerms", "setPerm"} {
+		if !strings.Contains(html, "function "+fn) {
+			t.Errorf("page missing JS helper %s", fn)
+		}
+	}
+	if !strings.Contains(html, "read+commit+push+merge") {
+		t.Error("page JS missing the top tier string")
+	}
+
+	// No leftover three-tier strings anywhere in the page.
+	for _, stale := range []string{"read+write", `"write"`, "'write'", "perms.write", "p.write"} {
+		if strings.Contains(html, stale) {
+			t.Errorf("page contains stale three-tier reference %q", stale)
+		}
+	}
+
+	// Legend describes all four tiers.
+	for _, word := range []string{"<strong>read</strong>", "<strong>commit</strong>", "<strong>push</strong>", "<strong>merge</strong>"} {
+		if !strings.Contains(html, word) {
+			t.Errorf("legend missing %s", word)
+		}
 	}
 }
