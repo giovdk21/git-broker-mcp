@@ -214,12 +214,12 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 		func(in VerifyInput) map[string]any { return map[string]any{"branch": in.Branch} },
 		verifyTool(d, tokenID)))
 
-	// ---- Write tier ----
+	// ---- Commit tier: mutate the host clone, never origin ----
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "apply_commits",
-		Description: "Replay client commits onto the host clone. Two steps: (1) call with commit metadata only (message + patch name/size/sha256) — the broker answers upload_required with single-use upload URLs and a request_state; (2) stream each patch file to its URL with PUT, then retry with request_state set. Each patch is then hardened (no traversal, no .git internals, no escaping symlinks, size-capped), applied, and committed under the host identity with fresh timestamps. The host HEAD must equal base_sha exactly at retry time (optimistic concurrency); a mismatch is rejected with divergence info. All-or-nothing: any failure rolls back to base_sha. Empty base_sha bootstraps an empty repo/branch (non-empty repos refused unless allow_nonempty, which snapshots refs to backup refs first). Requires the read+write tier.",
-	}, withGuard(d, tokenID, "apply_commits", acl.TierWrite,
+		Description: "Replay client commits onto the host clone. Two steps: (1) call with commit metadata only (message + patch name/size/sha256) — the broker answers upload_required with single-use upload URLs and a request_state; (2) stream each patch file to its URL with PUT, then retry with request_state set. Each patch is then hardened (no traversal, no .git internals, no escaping symlinks, size-capped), applied, and committed under the host identity with fresh timestamps. The host HEAD must equal base_sha exactly at retry time (optimistic concurrency); a mismatch is rejected with divergence info. All-or-nothing: any failure rolls back to base_sha. Empty base_sha bootstraps an empty repo/branch (non-empty repos refused unless allow_nonempty, which snapshots refs to backup refs first). Requires the read+commit tier.",
+	}, withGuard(d, tokenID, "apply_commits", acl.TierCommit,
 		func(in ApplyCommitsInput) string { return in.Repo },
 		func(in ApplyCommitsInput) map[string]any {
 			patches := make([]map[string]any, 0, len(in.Commits))
@@ -249,8 +249,8 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "bootstrap_import",
-		Description: "Bootstrap a host repo from ONE uploaded tar.gz archive plus a commit message — the initial-import path for trees too large for apply_commits patches (which cap at 4 MiB/patch, 16 MiB/call). Two steps like apply_commits: (1) call with metadata only (branch, message, archive name/size/sha256) — the broker answers upload_required with a single-use upload URL and a request_state; (2) stream the archive to the URL with PUT, then retry with request_state set. The archive is hardened on extraction (repo-relative paths only, no traversal, no .git internals, mode whitelist 100644/100755/120000, symlink targets must stay inside the tree) under the configured archive.* size caps, then committed as a single squashed commit under the host identity with fresh timestamps. Non-empty repos are refused unless allow_nonempty is set (existing refs are snapshotted to backup refs first, audited; any failure rolls back). Verify afterwards with a single tree-hash comparison against tree_sha. Requires the read+write tier.",
-	}, withGuard(d, tokenID, "bootstrap_import", acl.TierWrite,
+		Description: "Bootstrap a host repo from ONE uploaded tar.gz archive plus a commit message — the initial-import path for trees too large for apply_commits patches (which cap at 4 MiB/patch, 16 MiB/call). Two steps like apply_commits: (1) call with metadata only (branch, message, archive name/size/sha256) — the broker answers upload_required with a single-use upload URL and a request_state; (2) stream the archive to the URL with PUT, then retry with request_state set. The archive is hardened on extraction (repo-relative paths only, no traversal, no .git internals, mode whitelist 100644/100755/120000, symlink targets must stay inside the tree) under the configured archive.* size caps, then committed as a single squashed commit under the host identity with fresh timestamps. Non-empty repos are refused unless allow_nonempty is set (existing refs are snapshotted to backup refs first, audited; any failure rolls back). Verify afterwards with a single tree-hash comparison against tree_sha. Requires the read+commit tier.",
+	}, withGuard(d, tokenID, "bootstrap_import", acl.TierCommit,
 		func(in BootstrapImportInput) string { return in.Repo },
 		func(in BootstrapImportInput) map[string]any {
 			params := map[string]any{
@@ -276,8 +276,8 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "push",
-		Description: "Push a local branch to origin (same name on the remote) using the host's credentials. Enforces the token's push rules: the branch must match an allow glob and must not match a deny entry (default: main, master). Fast-forward only — the broker never force-pushes or rewrites published history. Requires the read+write tier.",
-	}, withGuard(d, tokenID, "push", acl.TierWrite,
+		Description: "Push a local branch to origin (same name on the remote) using the host's credentials. Enforces the token's push rules: the branch must match an allow glob and must not match a deny entry (default: main, master). Fast-forward only — the broker never force-pushes or rewrites published history. Requires the read+commit+push tier.",
+	}, withGuard(d, tokenID, "push", acl.TierPush,
 		func(in PushInput) string { return in.Repo },
 		func(in PushInput) map[string]any {
 			return map[string]any{"branch": in.Branch}
@@ -286,8 +286,8 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "pull",
-		Description: "Downstream sync: returns the new host head/tree shas plus a single-use download URL for the patch (git diff --binary) between the client's last-known host sha (base_sha) and the current branch tip. Stream the patch to disk, apply locally with git apply, commit, and verify the tree sha. Read-only on the host; call fetch first for the latest remote state. Requires the read+write tier.",
-	}, withGuard(d, tokenID, "pull", acl.TierWrite,
+		Description: "Downstream sync: returns the new host head/tree shas plus a single-use download URL for the patch (git diff --binary) between the client's last-known host sha (base_sha) and the current branch tip. Stream the patch to disk, apply locally with git apply, commit, and verify the tree sha. Read-only on the host; call fetch first for the latest remote state. Requires the read tier.",
+	}, withGuard(d, tokenID, "pull", acl.TierRead,
 		func(in PullInput) string { return in.Repo },
 		func(in PullInput) map[string]any {
 			return map[string]any{"branch": in.Branch, "base_sha": in.BaseSHA}
@@ -306,16 +306,16 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "switch_branch",
-		Description: "Check out an existing branch on the host clone. Refused when the host working tree is dirty. Requires the read+write tier.",
-	}, withGuard(d, tokenID, "switch_branch", acl.TierWrite,
+		Description: "Check out an existing branch on the host clone. Refused when the host working tree is dirty. Requires the read+commit tier.",
+	}, withGuard(d, tokenID, "switch_branch", acl.TierCommit,
 		func(in SwitchBranchInput) string { return in.Repo },
 		func(in SwitchBranchInput) map[string]any { return map[string]any{"branch": in.Branch} },
 		switchBranchTool(d, tokenID)))
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "create_branch",
-		Description: "Create and check out a new branch on the host clone from a base ref (default HEAD). Refused when the branch exists or the host working tree is dirty. Requires the read+write tier.",
-	}, withGuard(d, tokenID, "create_branch", acl.TierWrite,
+		Description: "Create and check out a new branch on the host clone from a base ref (default HEAD). Refused when the branch exists or the host working tree is dirty. Requires the read+commit tier.",
+	}, withGuard(d, tokenID, "create_branch", acl.TierCommit,
 		func(in CreateBranchInput) string { return in.Repo },
 		func(in CreateBranchInput) map[string]any {
 			return map[string]any{"branch": in.Branch, "base_ref": in.BaseRef}
@@ -326,7 +326,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "create_pr",
-		Description: "Create a pull request on a GitHub repo (for GitLab repos use create_mr). Both branches must exist on the host; push the source branch first. Routes through the host's gh CLI — forge coordinates come from the clone's origin, never from the client. Requires the read+write+merge tier.",
+		Description: "Create a pull request on a GitHub repo (for GitLab repos use create_mr). Both branches must exist on the host; push the source branch first. Routes through the host's gh CLI — forge coordinates come from the clone's origin, never from the client. Requires the read+commit+push+merge tier.",
 	}, withGuard(d, tokenID, "create_pr", acl.TierMerge,
 		func(in CreatePRInput) string { return in.Repo },
 		func(in CreatePRInput) map[string]any {
@@ -336,7 +336,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "create_mr",
-		Description: "Create a merge request on a GitLab repo (for GitHub repos use create_pr). Both branches must exist on the host; push the source branch first. Routes through the host's glab CLI — forge coordinates come from the clone's origin, never from the client. Requires the read+write+merge tier.",
+		Description: "Create a merge request on a GitLab repo (for GitHub repos use create_pr). Both branches must exist on the host; push the source branch first. Routes through the host's glab CLI — forge coordinates come from the clone's origin, never from the client. Requires the read+commit+push+merge tier.",
 	}, withGuard(d, tokenID, "create_mr", acl.TierMerge,
 		func(in CreatePRInput) string { return in.Repo },
 		func(in CreatePRInput) map[string]any {
@@ -346,7 +346,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "update_pr",
-		Description: "Update a PR/MR: edit title and/or description, or close/reopen it (state: open or closed). Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read+write+merge tier.",
+		Description: "Update a PR/MR: edit title and/or description, or close/reopen it (state: open or closed). Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read+commit+push+merge tier.",
 	}, withGuard(d, tokenID, "update_pr", acl.TierMerge,
 		func(in UpdatePRInput) string { return in.Repo },
 		func(in UpdatePRInput) map[string]any {
@@ -356,8 +356,8 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "pr_status",
-		Description: "Show a PR/MR's status: state, draft flag, branches, mergeability, review decision, and a CI checks summary. Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read+write+merge tier.",
-	}, withGuard(d, tokenID, "pr_status", acl.TierMerge,
+		Description: "Show a PR/MR's status: state, draft flag, branches, mergeability, review decision, and a CI checks summary. Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read tier.",
+	}, withGuard(d, tokenID, "pr_status", acl.TierRead,
 		func(in PRStatusInput) string { return in.Repo },
 		func(in PRStatusInput) map[string]any {
 			return d.forgeParams(in.Repo, map[string]any{"number": in.Number})
@@ -366,7 +366,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "approve_pr",
-		Description: "Approve a PR/MR under the host's forge identity. Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read+write+merge tier.",
+		Description: "Approve a PR/MR under the host's forge identity. Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read+commit+push+merge tier.",
 	}, withGuard(d, tokenID, "approve_pr", acl.TierMerge,
 		func(in ApprovePRInput) string { return in.Repo },
 		func(in ApprovePRInput) map[string]any {
@@ -376,7 +376,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "merge_pr",
-		Description: "Merge a PR/MR with an explicit method (merge, squash, or rebase; default from the broker's forge.merge_method config). Source-branch deletion is opt-in (forge.delete_branch config or the delete_branch input). Merges immediately. Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read+write+merge tier.",
+		Description: "Merge a PR/MR with an explicit method (merge, squash, or rebase; default from the broker's forge.merge_method config). Source-branch deletion is opt-in (forge.delete_branch config or the delete_branch input). Merges immediately. Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read+commit+push+merge tier.",
 	}, withGuard(d, tokenID, "merge_pr", acl.TierMerge,
 		func(in MergePRInput) string { return in.Repo },
 		func(in MergePRInput) map[string]any {
@@ -418,8 +418,8 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "add_pr_comment",
-		Description: "Post a top-level comment on a PR/MR under the host's forge identity. Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read+write tier.",
-	}, withGuard(d, tokenID, "add_pr_comment", acl.TierWrite,
+		Description: "Post a top-level comment on a PR/MR under the host's forge identity. Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read+commit+push tier.",
+	}, withGuard(d, tokenID, "add_pr_comment", acl.TierPush,
 		func(in AddPRCommentInput) string { return in.Repo },
 		func(in AddPRCommentInput) map[string]any {
 			return d.forgeParams(in.Repo, map[string]any{"number": in.Number, "body_bytes": len(in.Body)})

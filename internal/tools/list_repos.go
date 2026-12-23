@@ -17,7 +17,7 @@ type ListReposInput struct{}
 type RepoInfo struct {
 	ID    string `json:"id" jsonschema:"Repository identity, e.g. org/app"`
 	Forge string `json:"forge" jsonschema:"Forge routing: github, gitlab, or none (git-only)"`
-	Tier  string `json:"tier" jsonschema:"Access tier granted to this token: read, read+write, or read+write+merge"`
+	Tier  string `json:"tier" jsonschema:"Access tier granted to this token: read, read+commit, read+commit+push, or read+commit+push+merge"`
 	// ForgeCLI is the host CLI serving this repo's forge tools, auto-
 	// discovered on the host PATH (or set via forge.gh_binary /
 	// forge.glab_binary). Omitted for git-only repos.
@@ -27,7 +27,7 @@ type RepoInfo struct {
 	// auth is verified separately at call time.
 	ForgeCLIAvailable bool `json:"forge_cli_available" jsonschema:"True when the forge CLI binary is discovered on the host; merge-tier tools need it"`
 	// HasOrigin is false when the host clone has no origin remote: the
-	// repo is fully usable locally (read/write/verify/pull), but fetch
+	// repo is fully usable locally (read/commit/verify/pull), but fetch
 	// and push fail with no_remote until an origin is added.
 	HasOrigin bool `json:"has_origin" jsonschema:"True when the host clone has an origin remote; false means fetch/push are unavailable (no_remote) but local tools work"`
 	// DefaultBranch is the host clone's default branch (the HEAD symref
