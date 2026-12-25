@@ -2,6 +2,7 @@ package tools
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -278,6 +279,64 @@ HcmV?d00001
 	if !s.binary || !s.isNew || s.newPath != "logo.png" {
 		t.Errorf("section = %+v", s)
 	}
+	if s.binaryResultSize != 0 {
+		t.Errorf("binaryResultSize = %d, want 0 (literal 0)", s.binaryResultSize)
+	}
+}
+
+// TestParsePatchBinaryLiteralResultSize checks that the literal header's
+// declared size is extracted as the section's result size.
+func TestParsePatchBinaryLiteralResultSize(t *testing.T) {
+	pp := mustParse(t, `diff --git a/logo.png b/logo.png
+new file mode 100644
+index 0000000..1111111
+GIT binary patch
+literal 12345
+HcmV?d00001
+
+literal 0
+HcmV?d00001
+`)
+	s := pp.sections[0]
+	if s.binaryResultSize != 12345 {
+		t.Errorf("binaryResultSize = %d, want 12345", s.binaryResultSize)
+	}
+	if s.binaryProgramSize != 0 {
+		t.Errorf("binaryProgramSize = %d, want 0 for a literal block", s.binaryProgramSize)
+	}
+}
+
+// TestParsePatchBinaryDeltaResultSize checks that a delta section's result
+// size comes from the program's dst_size varint (not the declared program
+// size), and that a plain binary modification — which carries no mode
+// headers or hunks — is accepted as a change.
+func TestParsePatchBinaryDeltaResultSize(t *testing.T) {
+	program := testDeltaProgram(500, 54321)
+	var b strings.Builder
+	b.WriteString("diff --git a/blob.bin b/blob.bin\nindex 1111111..2222222 100644\nGIT binary patch\n")
+	b.WriteString("delta " + strconv.Itoa(len(program)) + "\n")
+	for _, line := range testEncode85Lines(testDeflate(t, program)) {
+		b.WriteString(line + "\n")
+	}
+	b.WriteString("\n") // reverse block omitted — allowed
+	pp := mustParse(t, b.String())
+	s := pp.sections[0]
+	if !s.binary || !s.changed {
+		t.Errorf("section = %+v, want binary and changed", s)
+	}
+	if s.binaryResultSize != 54321 {
+		t.Errorf("binaryResultSize = %d, want 54321 (dst_size)", s.binaryResultSize)
+	}
+	if s.binaryProgramSize != int64(len(program)) {
+		t.Errorf("binaryProgramSize = %d, want %d", s.binaryProgramSize, len(program))
+	}
+}
+
+// TestParsePatchBinaryWithoutPayloadRejected checks that "Binary files
+// ... differ" sections (format-patch without --binary) are rejected: they
+// cannot be applied and their result size cannot be determined.
+func TestParsePatchBinaryWithoutPayloadRejected(t *testing.T) {
+	mustReject(t, "diff --git a/logo.png b/logo.png\nindex 1111111..2222222 100644\nBinary files a/logo.png and b/logo.png differ\n", "cannot be size-checked")
 }
 
 func TestParsePatchRejections(t *testing.T) {

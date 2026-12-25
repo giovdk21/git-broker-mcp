@@ -36,7 +36,12 @@ import (
 //     update commands);
 //   - modes are validated even when the patch headers omit them (pure
 //     renames/copies): the real mode is looked up in the host index and
-//     checked against the same whitelist (validateSectionModes).
+//     checked against the same whitelist (validateSectionModes);
+//   - binary sections: the forward payload block's RESULT size (literal
+//     header / delta dst_size varint, see binary.go) is extracted so
+//     apply.go can cap what a small compressed patch inflates to on disk.
+//     Payload lines are structure-validated fail-closed and never fully
+//     inflated here.
 //
 // Structural validity (hunk counts, context matching, binary data) is
 // verified separately with a `git apply --check` dry-run per commit before
@@ -63,6 +68,14 @@ type patchSection struct {
 	isCopy   bool
 	binary   bool
 	changed  bool // section alters the tree
+
+	// binaryResultSize is the forward payload block's result (file) size
+	// in bytes — what lands on disk when the section is applied. Set when
+	// binary; extracted from the literal header or the delta dst_size
+	// varint (binary.go). binaryProgramSize is the declared delta program
+	// size (0 for literal blocks).
+	binaryResultSize  int64
+	binaryProgramSize int64
 
 	// newContent reconstructs the new-side file content from hunk lines
 	// (context + added). Used to validate symlink targets.
@@ -186,17 +199,11 @@ func parseSection(lines []string) (patchSection, error) {
 	var dashOld, dashNew, renOld, renNew *string
 	var indexMode string
 	inHunk := false
-	inBinary := false
 	oldRemaining, newRemaining := 0, 0
 
 header:
 	for i := 1; i < len(lines); i++ {
 		line := lines[i]
-		if inBinary {
-			// Binary payload until the end of the section. Payload lines
-			// contain no spaces, so no header can be forged here.
-			continue
-		}
 		if inHunk {
 			switch {
 			case strings.HasPrefix(line, "@@"):
@@ -260,13 +267,24 @@ header:
 			}
 			inHunk = true
 		case strings.HasPrefix(line, "GIT binary patch"):
-			inBinary = true
+			// A section with a binary payload always alters the tree
+			// (new, modified, or deleted file), including plain
+			// modifications that carry no mode headers or hunks.
 			sec.binary = true
+			sec.changed = true
+			rs, ps, consumed, perr := parseBinaryPayload(lines[i+1:])
+			if perr != nil {
+				return sec, perr
+			}
+			sec.binaryResultSize = rs
+			sec.binaryProgramSize = ps
+			i += consumed
 		case strings.HasPrefix(line, "Binary files "):
-			// Paths on this line are ambiguous (" and " can appear in
-			// names); the diff --git line is the authority. git apply
-			// cannot apply these without full-index binary data anyway.
-			sec.binary = true
+			// Without --binary, git emits no payload: the section cannot
+			// be applied (git apply needs full-index binary data) and its
+			// result size cannot be determined, so it cannot be
+			// size-checked. Fail closed.
+			return sec, fmt.Errorf("binary section without full-index payload cannot be size-checked; regenerate the patch with 'git format-patch --binary'")
 		case strings.HasPrefix(line, "old mode "):
 			sec.oldMode = strings.TrimSpace(line[len("old mode "):])
 		case strings.HasPrefix(line, "new mode "):

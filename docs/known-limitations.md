@@ -46,6 +46,17 @@ noted where they exist.
 - **Bootstrap into a non-empty repo is refused** without an explicit
   override; the override snapshots existing refs to
   `refs/heads/backup/pre-bootstrap-<timestamp>` first.
+- **Binary files are size-capped, and Git LFS is not supported.**
+  `apply_commits` caps each binary section's *result* size at 100 MiB per
+  file and 1 GiB per call (100 MiB matches GitHub's hard block on pushes).
+  Because git binary payloads are zlib-deflated, a small compressed patch
+  can inflate on apply — the cap is enforced on the extracted result size
+  (literal header / delta `dst_size`), not on the compressed bytes, which
+  are separately capped at 128 MiB/patch and 256 MiB/call. New binary files
+  are therefore limited to roughly 99 MiB by the compressed cap. Patches
+  must be generated with `git format-patch --binary` (full-index payloads);
+  `Binary files ... differ` sections without payloads are rejected. Large
+  media belongs in Git LFS or outside the repo — neither is supported here.
 
 ## Forge tier
 

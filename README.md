@@ -318,7 +318,8 @@ one client per broker (no cross-client lockfile yet); no `stash`/`reset
 --hard`/`rebase` tools by design; downstream sync is patch-based; no
 force-push (the broker never rewrites published history); a stateful MCP
 session stays bound to the token that created it; forge CLI availability is
-a startup snapshot.
+a startup snapshot; binary files are capped at 100 MiB per file (Git LFS is
+not supported).
 
 ## Develop
 

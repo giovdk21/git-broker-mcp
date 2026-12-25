@@ -52,8 +52,8 @@ under the host identity. Non-empty repos are refused unless
 `allow_nonempty` (refs snapshotted to backup refs first, audited; failures
 roll back). The result carries `head_sha` + `tree_sha` — verify the client
 tree against `tree_sha` with a single tree-hash comparison. Use it for
-initial imports too large for `apply_commits` patches (4 MiB/patch,
-16 MiB/call).
+initial imports too large for `apply_commits` patches (128 MiB/patch,
+256 MiB/call compressed; binary results capped at 100 MiB per file).
 
 ## Clone flow (`clone_repo`) — host→client full-tree import
 

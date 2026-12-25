@@ -21,16 +21,28 @@ import (
 )
 
 // Size limits for apply_commits payloads. The config schema is frozen, so
-// these live here rather than in the config. They are enforced at metadata
-// time (declared sizes) and again at the HTTP layer (actual bytes).
+// these live here rather than in the config. Compressed sizes are enforced
+// at metadata time (declared sizes) and again at the HTTP layer (actual
+// bytes); binary RESULT sizes are enforced after upload, when the patches
+// are parsed (parseAllPatches → checkBinaryResultCaps), before any mutation.
 const (
 	maxApplyCommits       = 100
-	maxPatchBytes         = 4 << 20  // per commit patch
-	maxTotalPatchBytes    = 16 << 20 // per call
-	maxCommitMessageBytes = 64 << 10 // per commit message
-	maxTotalMessageBytes  = 1 << 20  // all commit messages in one call
-	maxPatchNameBytes     = 255      // declared patch file name
-	maxMimeTypeBytes      = 127      // declared patch MIME type
+	maxPatchBytes         = 128 << 20 // per commit patch (compressed bytes)
+	maxTotalPatchBytes    = 256 << 20 // per call (compressed bytes)
+	maxCommitMessageBytes = 64 << 10  // per commit message
+	maxTotalMessageBytes  = 1 << 20   // all commit messages in one call
+	maxPatchNameBytes     = 255       // declared patch file name
+	maxMimeTypeBytes      = 127       // declared patch MIME type
+
+	// Binary result caps. A small compressed binary patch can inflate on
+	// apply (git binary payloads are zlib-deflated and delta-encoded), so
+	// the compressed caps above do not bound what lands on disk. Each
+	// binary section's result size (literal header / delta dst_size) is
+	// capped per file and summed per call. 100 MiB matches GitHub's hard
+	// block on pushes; Git LFS is not supported.
+	maxBinaryResultBytes      = 100 << 20 // per binary section (file)
+	maxTotalBinaryResultBytes = 1 << 30   // per call, summed over sections
+	maxBinaryProgramBytes     = 100 << 20 // declared delta program size (memory defense)
 )
 
 // ApplyCommitsInput is the input for the apply_commits tool. The first call
@@ -471,10 +483,46 @@ func parseAllPatches(commits []commitWork) ([]*parsedPatch, error) {
 		}
 		parsed = append(parsed, pp)
 	}
+	if err := checkBinaryResultCaps(parsed); err != nil {
+		return nil, err
+	}
 	if err := checkPatchSymlinkChains(allSections(parsed)); err != nil {
 		return nil, err
 	}
 	return parsed, nil
+}
+
+// checkBinaryResultCaps enforces the inflated-size caps on binary
+// sections: each section's result (file) size is capped per file and the
+// sizes are summed per call. Runs on the parsed patches before any
+// mutation, so an over-cap submission is rejected before git apply writes
+// anything to the worktree.
+func checkBinaryResultCaps(parsed []*parsedPatch) error {
+	var total int64
+	for i, pp := range parsed {
+		for j, sec := range pp.sections {
+			if !sec.binary {
+				continue
+			}
+			path := sec.newPath
+			if path == "" {
+				path = sec.oldPath
+			}
+			if sec.binaryResultSize > maxBinaryResultBytes {
+				return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d section %d (%q): binary result size %d bytes exceeds the %d byte per-file limit (%d MiB); larger files are not supported and Git LFS is not supported",
+					i+1, j+1, path, sec.binaryResultSize, maxBinaryResultBytes, maxBinaryResultBytes>>20)}
+			}
+			if sec.binaryProgramSize > maxBinaryProgramBytes {
+				return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d section %d (%q): declared delta program size %d bytes exceeds the %d byte limit",
+					i+1, j+1, path, sec.binaryProgramSize, maxBinaryProgramBytes)}
+			}
+			total += sec.binaryResultSize
+		}
+	}
+	if total > maxTotalBinaryResultBytes {
+		return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("total binary result size %d bytes exceeds the %d byte per-call limit", total, maxTotalBinaryResultBytes)}
+	}
+	return nil
 }
 
 // validateSectionModes closes the mode-validation gap for sections whose

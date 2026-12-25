@@ -1007,3 +1007,87 @@ func TestApplyCommitsRejectsGitmodulesChange(t *testing.T) {
 		t.Errorf("host HEAD = %s, want %s", got, base)
 	}
 }
+
+// TestParseAllPatchesBinaryCaps enforces the inflated-size caps on binary
+// sections: per-file result size, per-call sum, and declared delta program
+// size. Synthetic patches keep this git-free (runs in -short mode).
+func TestParseAllPatchesBinaryCaps(t *testing.T) {
+	literalPatch := func(path string, n uint64) string {
+		return fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\nindex 0000000..1111111\nGIT binary patch\nliteral %d\nHcmV?d00001\n\nliteral 0\nHcmV?d00001\n", path, path, n)
+	}
+	// deltaPatch builds a delta section; declared == 0 declares the true
+	// program size, anything else declares a (possibly lying) size.
+	deltaPatch := func(path string, declared uint64, dst uint64) string {
+		program := testDeltaProgram(1, dst)
+		if declared == 0 {
+			declared = uint64(len(program))
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "diff --git a/%s b/%s\nindex 1111111..2222222 100644\nGIT binary patch\ndelta %d\n", path, path, declared)
+		for _, line := range testEncode85Lines(testDeflate(t, program)) {
+			b.WriteString(line + "\n")
+		}
+		b.WriteString("\n")
+		return b.String()
+	}
+	run := func(patch string) error {
+		_, err := parseAllPatches([]commitWork{{Message: "m", Patch: []byte(patch)}})
+		return err
+	}
+	wantCode := func(err error, code string) bool {
+		var gerr *gitx.Error
+		return errors.As(err, &gerr) && gerr.Code == code
+	}
+
+	// Per-file result cap: over is rejected, at the cap passes.
+	if err := run(literalPatch("big.bin", maxBinaryResultBytes+1)); !wantCode(err, CodeTooLarge) {
+		t.Errorf("over per-file cap: err = %v, want too_large", err)
+	}
+	if err := run(literalPatch("ok.bin", maxBinaryResultBytes)); err != nil {
+		t.Errorf("at per-file cap: unexpected error %v", err)
+	}
+
+	// Per-call sum cap: 10 × 100 MiB passes (1000 MiB ≤ 1 GiB), 11 × fails.
+	var ten, eleven strings.Builder
+	for i := 0; i < 11; i++ {
+		p := literalPatch(fmt.Sprintf("f%d.bin", i), maxBinaryResultBytes)
+		eleven.WriteString(p)
+		if i < 10 {
+			ten.WriteString(p)
+		}
+	}
+	if err := run(ten.String()); err != nil {
+		t.Errorf("at per-call sum cap: unexpected error %v", err)
+	}
+	if err := run(eleven.String()); !wantCode(err, CodeTooLarge) {
+		t.Errorf("over per-call sum cap: err = %v, want too_large", err)
+	}
+
+	// Declared delta program size cap (memory defense) — a lying header.
+	if err := run(deltaPatch("prog.bin", maxBinaryProgramBytes+1, 10)); !wantCode(err, CodeTooLarge) {
+		t.Errorf("over program cap: err = %v, want too_large", err)
+	}
+
+	// Delta result (dst_size varint) over the per-file cap.
+	if err := run(deltaPatch("dst.bin", 0, maxBinaryResultBytes+1)); !wantCode(err, CodeTooLarge) {
+		t.Errorf("over delta result cap: err = %v, want too_large", err)
+	}
+
+	// A legit small delta passes and reports the extracted sizes.
+	parsed, err := parseAllPatches([]commitWork{{Message: "m", Patch: []byte(deltaPatch("small.bin", 0, 4096))}})
+	if err != nil {
+		t.Fatalf("legit delta: %v", err)
+	}
+	s := parsed[0].sections[0]
+	if s.binaryResultSize != 4096 {
+		t.Errorf("binaryResultSize = %d, want 4096", s.binaryResultSize)
+	}
+	if s.binaryProgramSize <= 0 {
+		t.Errorf("binaryProgramSize = %d, want > 0", s.binaryProgramSize)
+	}
+
+	// "Binary files ... differ" (no --binary) is rejected, not size-checked.
+	if err := run("diff --git a/x.bin b/x.bin\nindex 1111111..2222222 100644\nBinary files a/x.bin and b/x.bin differ\n"); !wantCode(err, CodeInvalidArg) {
+		t.Errorf("Binary files section: err = %v, want invalid_argument", err)
+	}
+}
