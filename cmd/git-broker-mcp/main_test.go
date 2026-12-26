@@ -200,3 +200,39 @@ func TestGitIdentityHint(t *testing.T) {
 		t.Errorf("hint = %+v, want empty", hint2)
 	}
 }
+
+// TestInitWiring checks the init subcommand: help and the
+// unknown-subcommand message list it, and a --no-input run creates the
+// structure without writing the config file.
+func TestInitWiring(t *testing.T) {
+	code, out := captureStdout(t, func() int { return run([]string{"help"}) })
+	if code != 0 || !strings.Contains(out, "init") {
+		t.Errorf("help should list init: code=%d\n%s", code, out)
+	}
+
+	code, errOut := captureStderr(t, func() int { return run([]string{"bogus"}) })
+	if code != 2 || !strings.Contains(errOut, "init") {
+		t.Errorf("unknown-subcommand message should list init: code=%d stderr=%q", code, errOut)
+	}
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.json")
+	home := filepath.Join(dir, "home")
+	code, out = captureStdout(t, func() int {
+		return run([]string{"init", "--config-file", configPath, "--home-dir", home, "--no-input"})
+	})
+	if code != 0 {
+		t.Errorf("init --no-input exit code = %d, want 0", code)
+	}
+	for _, p := range []string{home, filepath.Join(home, ".ssh"), filepath.Join(home, "askpass")} {
+		if _, err := os.Stat(p); err != nil {
+			t.Errorf("expected %s: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
+		t.Errorf("init must not write the config file, stat err = %v", err)
+	}
+	if !strings.Contains(out, "docs/reverse-proxy.md") {
+		t.Errorf("init output missing reverse-proxy pointer:\n%s", out)
+	}
+}

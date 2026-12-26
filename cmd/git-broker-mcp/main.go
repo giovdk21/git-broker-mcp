@@ -6,6 +6,7 @@
 //
 //	git-broker-mcp serve  --config-file config.json   (default; long-running server)
 //	git-broker-mcp config [--config-file config.json] [--no-browser]  (one-shot config UI)
+//	git-broker-mcp init   [--config-file config.json] [--home-dir dir] [--no-input]  (provisioning wizard)
 //	git-broker-mcp help                                 (top-level usage)
 //	git-broker-mcp --version                            (print version and exit)
 package main
@@ -35,6 +36,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/dataplane"
 	"github.com/giovdk21/git-broker-mcp/internal/forge"
 	"github.com/giovdk21/git-broker-mcp/internal/gitx"
+	"github.com/giovdk21/git-broker-mcp/internal/provision"
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 	"github.com/giovdk21/git-broker-mcp/internal/tools"
 )
@@ -69,14 +71,16 @@ func run(args []string) int {
 		return runServe(args)
 	case "config":
 		return runConfig(args)
+	case "init":
+		return runInit(args)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown subcommand %q (want: serve, config)\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown subcommand %q (want: serve, config, init)\n", cmd)
 		return 2
 	}
 }
 
-// printUsage writes the top-level usage: both subcommands, the serve
-// default, and the config-first hint.
+// printUsage writes the top-level usage: all subcommands, the serve
+// default, and the init-first hint.
 func printUsage(w io.Writer) {
 	fmt.Fprint(w, `git-broker-mcp — MCP broker exposing host-side git clones to AI agents.
 
@@ -85,12 +89,50 @@ Usage:
   git-broker-mcp config [--config-file <path>] [--no-browser]
                                                      one-shot web config editor; creates the
                                                      config file on save when it is missing
+  git-broker-mcp init [--config-file <path>] [--home-dir <dir>] [--no-input]
+                                                     provisioning wizard: creates the config dir +
+                                                     broker HOME (permissions, git identity, SSH
+                                                     keys); run it before config on a fresh host
   git-broker-mcp help                                show this help
   git-broker-mcp --version                           print the version and exit
 
-If the config file does not exist yet, run "git-broker-mcp config" first.
-See "git-broker-mcp serve --help" and "git-broker-mcp config --help" for subcommand flags.
+On a fresh host, run "git-broker-mcp init" first, then "git-broker-mcp config".
+See "git-broker-mcp serve --help", "git-broker-mcp config --help", and
+"git-broker-mcp init --help" for subcommand flags.
 `)
+}
+
+// runInit runs the provisioning wizard: create the config directory and the
+// broker-owned HOME with verified permissions, write the git identity, offer
+// per-host SSH keys / known_hosts, and print manual next steps. It never
+// writes config.json — the config editor owns that.
+func runInit(args []string) int {
+	flags := flag.NewFlagSet("init", flag.ContinueOnError)
+	defaultPath, err := config.DefaultPath()
+	if err != nil {
+		defaultPath = "config.json"
+	}
+	configPath := flags.String("config-file", defaultPath, "path to the JSON config file (derives the config directory and detects an existing config; init never writes it)")
+	homeDir := flags.String("home-dir", "", "broker HOME to provision (default: the standard broker HOME; mirrors git.home_dir)")
+	noInput := flags.Bool("no-input", false, "non-interactive: create directories + structure only, print manual instructions")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	err = provision.Run(context.Background(), provision.Options{
+		ConfigPath: *configPath,
+		HomeDir:    *homeDir,
+		In:         os.Stdin,
+		Out:        os.Stdout,
+		NoInput:    *noInput,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: init: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 // runConfig runs the one-shot web config editor: bind 127.0.0.1 on an
