@@ -305,8 +305,8 @@ func TestWizardNeverClobbers(t *testing.T) {
 // instructions are printed.
 func TestWizardHTTPS(t *testing.T) {
 	requireGit(t)
-	// name, email, hosts, forge type (default), https=yes
-	opts, out := newTestOptions(t, "\n\ngithub.com\n\ny\n")
+	// name, email, hosts, forge type (default), ssh=no, https=yes
+	opts, out := newTestOptions(t, "\n\ngithub.com\n\nn\ny\n")
 	if err := Run(context.Background(), opts); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -340,7 +340,7 @@ func TestWizardHTTPS(t *testing.T) {
 // credential helper is never overridden.
 func TestWizardHTTPSKeepsExistingHelper(t *testing.T) {
 	requireGit(t)
-	opts, out := newTestOptions(t, "\n\ngithub.com\n\ny\n")
+	opts, out := newTestOptions(t, "\n\ngithub.com\n\nn\ny\n")
 	if err := os.MkdirAll(opts.HomeDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
