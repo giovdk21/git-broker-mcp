@@ -8,7 +8,7 @@ MCP server that acts as an intermediary between AI agents and Git repositories.
 > public internet. Capability URLs on the data plane are bearer credentials —
 > on plain HTTP they are sniffable on the wire. For anything beyond a trusted
 > LAN, terminate TLS at a reverse proxy (see
-> [docs/reverse-proxy.md](docs/reverse-proxy.md), planned) and never log full
+> [docs/reverse-proxy.md](docs/reverse-proxy.md)) and never log full
 > capability URLs.
 
 The broker runs on a hardened host and holds the credentials (`~/.ssh`,
