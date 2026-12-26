@@ -497,3 +497,112 @@ func TestGitToFile(t *testing.T) {
 		t.Errorf("spool file should be removed on failure, stat err = %v", statErr)
 	}
 }
+
+// TestPrepareHome checks the shared broker-HOME preparation: the directory
+// shape (0700 home + no-op askpass + no-hooks/) is created, and a re-run
+// leaves the canonical content in place without touching operator files.
+func TestPrepareHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	askpass, noHooks, err := PrepareHome(home)
+	if err != nil {
+		t.Fatalf("PrepareHome: %v", err)
+	}
+	if askpass != filepath.Join(home, "askpass") || noHooks != filepath.Join(home, "no-hooks") {
+		t.Errorf("paths = %q, %q", askpass, noHooks)
+	}
+	b, err := os.ReadFile(askpass)
+	if err != nil {
+		t.Fatalf("read askpass: %v", err)
+	}
+	if string(b) != "#!/bin/sh\nexit 1\n" {
+		t.Errorf("askpass content = %q", b)
+	}
+	if fi, err := os.Stat(noHooks); err != nil || !fi.IsDir() {
+		t.Errorf("no-hooks dir: fi=%v err=%v", fi, err)
+	}
+	if runtime.GOOS != "windows" {
+		for _, p := range []string{home, askpass, noHooks} {
+			if err := CheckPerms(p); err != nil {
+				t.Errorf("CheckPerms(%s): %v", p, err)
+			}
+		}
+	}
+
+	// Operator file inside the HOME is never touched by a re-run.
+	opFile := filepath.Join(home, ".gitconfig")
+	if err := os.WriteFile(opFile, []byte("[user]\n\tname = Ada\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := PrepareHome(home); err != nil {
+		t.Fatalf("PrepareHome re-run: %v", err)
+	}
+	b, err = os.ReadFile(opFile)
+	if err != nil || string(b) != "[user]\n\tname = Ada\n" {
+		t.Errorf("operator file changed: %q err=%v", b, err)
+	}
+}
+
+// TestCheckPerms checks the POSIX permission verification helper: group/
+// other bits are refused, owner-only modes pass. Skipped on Windows (mode
+// bits are no-ops there, per the project convention).
+func TestCheckPerms(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mode-bit checks are POSIX-only")
+	}
+	dir := t.TempDir()
+
+	good := filepath.Join(dir, "good")
+	if err := os.WriteFile(good, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckPerms(good); err != nil {
+		t.Errorf("0600 file: %v", err)
+	}
+
+	bad := filepath.Join(dir, "bad")
+	if err := os.WriteFile(bad, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckPerms(bad); err == nil {
+		t.Error("0644 file: expected an error")
+	}
+
+	goodDir := filepath.Join(dir, "gooddir")
+	if err := os.Mkdir(goodDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckPerms(goodDir); err != nil {
+		t.Errorf("0700 dir: %v", err)
+	}
+
+	badDir := filepath.Join(dir, "baddir")
+	if err := os.Mkdir(badDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckPerms(badDir); err == nil {
+		t.Error("0755 dir: expected an error")
+	}
+
+	if err := CheckPerms(filepath.Join(dir, "missing")); err == nil {
+		t.Error("missing path: expected a stat error")
+	}
+}
+
+// TestDefaultHomeDir checks the exported default broker HOME resolution
+// agrees with what New uses when HomeDir is empty.
+func TestDefaultHomeDir(t *testing.T) {
+	want, err := DefaultHomeDir()
+	if err != nil {
+		t.Fatalf("DefaultHomeDir: %v", err)
+	}
+	if !filepath.IsAbs(want) {
+		t.Errorf("DefaultHomeDir = %q, want absolute", want)
+	}
+	gx, err := New(Options{HomeDir: ""})
+	if err != nil {
+		t.Skipf("New with default home: %v", err)
+	}
+	if gx.Home != want {
+		t.Errorf("New default home = %q, DefaultHomeDir = %q", gx.Home, want)
+	}
+}

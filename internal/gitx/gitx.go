@@ -160,32 +160,14 @@ func New(opts Options) (*Executor, error) {
 	}
 	home := opts.HomeDir
 	if home == "" {
-		dir, err := os.UserConfigDir()
+		home, err = DefaultHomeDir()
 		if err != nil {
-			return nil, fmt.Errorf("gitx: user config dir for broker HOME: %w", err)
-		}
-		home = filepath.Join(dir, "git-broker-mcp", "home")
-	}
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		return nil, fmt.Errorf("gitx: create broker HOME %s: %w", home, err)
-	}
-	// No-op askpass: exits 1 so any prompt attempt fails closed instead of
-	// blocking. Git for Windows runs askpass helpers through its bundled
-	// sh, so the shebang script works there too.
-	askpass := filepath.Join(home, "askpass")
-	if err := os.WriteFile(askpass, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
-		return nil, fmt.Errorf("gitx: write askpass helper: %w", err)
-	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(askpass, 0o700); err != nil {
-			return nil, fmt.Errorf("gitx: chmod askpass helper: %w", err)
+			return nil, err
 		}
 	}
-	// Empty hooks directory: mutating commands point core.hooksPath here so
-	// no hook from the operator's gitconfig or the clone ever executes.
-	noHooks := filepath.Join(home, "no-hooks")
-	if err := os.MkdirAll(noHooks, 0o700); err != nil {
-		return nil, fmt.Errorf("gitx: create no-hooks dir: %w", err)
+	askpass, noHooks, err := PrepareHome(home)
+	if err != nil {
+		return nil, err
 	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
@@ -203,6 +185,70 @@ func New(opts Options) (*Executor, error) {
 		FetchTimeout: fetchTimeout,
 		NoHooksDir:   noHooks,
 	}, nil
+}
+
+// DefaultHomeDir returns the default broker-owned HOME: a home/ sibling of
+// the default config.json under the user config dir (%APPDATA%\git-broker-mcp\home
+// on Windows, ~/Library/Application Support/git-broker-mcp/home on macOS,
+// ~/.config/git-broker-mcp/home on Linux). Exported so the init wizard
+// (internal/provision) targets exactly the directory New uses.
+func DefaultHomeDir() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("gitx: user config dir for broker HOME: %w", err)
+	}
+	return filepath.Join(dir, "git-broker-mcp", "home"), nil
+}
+
+// PrepareHome ensures the broker-owned HOME shape exists under dir: the
+// directory itself (0700), the no-op askpass helper (0700), and the empty
+// no-hooks/ directory (0700). It is the single source of truth for that
+// shape, shared by New and the init wizard (internal/provision). The
+// askpass script is broker machinery with deterministic content and is
+// rewritten to the canonical form on every call, exactly as New always did;
+// operator-provisioned files (.gitconfig, .ssh/, keys) are never touched.
+// It returns the askpass and no-hooks paths.
+func PrepareHome(dir string) (askpass, noHooks string, err error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", "", fmt.Errorf("gitx: create broker HOME %s: %w", dir, err)
+	}
+	// No-op askpass: exits 1 so any prompt attempt fails closed instead of
+	// blocking. Git for Windows runs askpass helpers through its bundled
+	// sh, so the shebang script works there too.
+	askpass = filepath.Join(dir, "askpass")
+	if err := os.WriteFile(askpass, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		return "", "", fmt.Errorf("gitx: write askpass helper: %w", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(askpass, 0o700); err != nil {
+			return "", "", fmt.Errorf("gitx: chmod askpass helper: %w", err)
+		}
+	}
+	// Empty hooks directory: mutating commands point core.hooksPath here so
+	// no hook from the operator's gitconfig or the clone ever executes.
+	noHooks = filepath.Join(dir, "no-hooks")
+	if err := os.MkdirAll(noHooks, 0o700); err != nil {
+		return "", "", fmt.Errorf("gitx: create no-hooks dir: %w", err)
+	}
+	return askpass, noHooks, nil
+}
+
+// CheckPerms verifies that path's mode bits grant no group/other access.
+// POSIX only — a no-op on Windows, where ACLs don't map to mode bits —
+// mirroring the strictness of config.checkPerms. The init wizard uses it to
+// verify permissions after creating directories and files.
+func CheckPerms(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("stat %s: %w", path, err)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s has mode %04o: group/other permissions must be zero", path, fi.Mode().Perm())
+	}
+	return nil
 }
 
 // ResolveBinary applies the configured-path override (absolute, .exe-aware on
