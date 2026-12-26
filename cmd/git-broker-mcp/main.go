@@ -158,12 +158,27 @@ func runConfig(args []string) int {
 	auditPath := filepath.Join(filepath.Dir(*configPath), "audit.jsonl")
 	author := "config-editor"
 	var existing *config.Config
+	configMissing := false
 	if cfg, err := config.Load(*configPath); err == nil {
 		existing = cfg
 		if cfg.Audit.Path != "" {
 			auditPath = cfg.Audit.Path
 		}
 		author = cfg.HostIdentity.String()
+	} else if errors.Is(err, fs.ErrNotExist) {
+		configMissing = true
+	}
+
+	// Soft hint (non-blocking): a missing config file AND an unprovisioned
+	// broker HOME means the operator probably skipped provisioning. Manual
+	// provisioning remains a documented, valid path, so this only prints a
+	// notice — it never blocks the editor.
+	if configMissing {
+		if home, err := gitx.DefaultHomeDir(); err == nil {
+			if notice := initHint(home, true); notice != "" {
+				fmt.Fprint(os.Stderr, notice)
+			}
+		}
 	}
 	auditLog, err := audit.Open(auditPath, author)
 	if err != nil {
@@ -229,6 +244,25 @@ func runConfig(args []string) int {
 	return 0
 }
 
+// brokerHomeUnprovisioned reports whether the broker HOME has neither a
+// .gitconfig nor a .ssh/ directory — the sign of a never-provisioned setup.
+func brokerHomeUnprovisioned(home string) bool {
+	_, gcErr := os.Stat(filepath.Join(home, ".gitconfig"))
+	_, sshErr := os.Stat(filepath.Join(home, ".ssh"))
+	return os.IsNotExist(gcErr) && os.IsNotExist(sshErr)
+}
+
+// initHint returns the soft "run init first" notice for a missing config
+// file with an unprovisioned broker HOME, or "" when no hint is warranted.
+// Non-blocking: manual provisioning remains a documented, valid path.
+func initHint(home string, configMissing bool) string {
+	if !configMissing || !brokerHomeUnprovisioned(home) {
+		return ""
+	}
+	return fmt.Sprintf("git-broker-mcp: note: config file missing and broker HOME %s is unprovisioned\n", home) +
+		"run `git-broker-mcp init` first to provision it (or provision manually per the README)\n"
+}
+
 // gitIdentityHint reads the broker HOME's git identity (user.name /
 // user.email) through the isolated executor, for prefilling host_identity
 // in a new config. Best effort: unset keys yield empty fields.
@@ -261,7 +295,7 @@ func runServe(args []string) int {
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			fmt.Fprintf(os.Stderr, "git-broker-mcp: config file not found: %s\n", *configPath)
-			fmt.Fprintln(os.Stderr, "create it with `git-broker-mcp config` (one-shot editor; saves create the file), or pass --config-file <path>")
+			fmt.Fprintln(os.Stderr, "run `git-broker-mcp init` to provision the broker HOME, then `git-broker-mcp config` to create the config file (one-shot editor; saves create the file), or pass --config-file <path>")
 			return 1
 		}
 		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)

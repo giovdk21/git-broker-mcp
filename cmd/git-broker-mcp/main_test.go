@@ -81,6 +81,9 @@ func TestServeMissingConfig(t *testing.T) {
 	if !strings.Contains(out, "--config-file") {
 		t.Errorf("stderr should suggest the --config-file override, got: %q", out)
 	}
+	if !strings.Contains(out, "git-broker-mcp init") {
+		t.Errorf("stderr should mention init before config, got: %q", out)
+	}
 }
 
 func TestServeBadConfig(t *testing.T) {
@@ -234,5 +237,52 @@ func TestInitWiring(t *testing.T) {
 	}
 	if !strings.Contains(out, "docs/reverse-proxy.md") {
 		t.Errorf("init output missing reverse-proxy pointer:\n%s", out)
+	}
+}
+
+// TestBrokerHomeUnprovisioned checks the unprovisioned-HOME detection: no
+// .gitconfig and no .ssh/ means unprovisioned; either one means provisioned.
+func TestBrokerHomeUnprovisioned(t *testing.T) {
+	home := t.TempDir()
+	if !brokerHomeUnprovisioned(home) {
+		t.Error("empty home should be unprovisioned")
+	}
+	if !brokerHomeUnprovisioned(filepath.Join(home, "missing")) {
+		t.Error("nonexistent home should be unprovisioned")
+	}
+	if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[user]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if brokerHomeUnprovisioned(home) {
+		t.Error("home with .gitconfig should be provisioned")
+	}
+	if err := os.Remove(filepath.Join(home, ".gitconfig")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if brokerHomeUnprovisioned(home) {
+		t.Error("home with .ssh/ should be provisioned")
+	}
+}
+
+// TestInitHint checks the soft config-editor hint: it fires only when the
+// config file is missing AND the broker HOME is unprovisioned, and it
+// points at init without blocking (manual provisioning stays valid).
+func TestInitHint(t *testing.T) {
+	home := t.TempDir()
+	notice := initHint(home, true)
+	if !strings.Contains(notice, "git-broker-mcp init") {
+		t.Errorf("notice should point at init, got: %q", notice)
+	}
+	if notice := initHint(home, false); notice != "" {
+		t.Errorf("existing config must not hint, got: %q", notice)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if notice := initHint(home, true); notice != "" {
+		t.Errorf("provisioned home must not hint, got: %q", notice)
 	}
 }
