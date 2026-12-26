@@ -45,14 +45,33 @@ go build ./cmd/git-broker-mcp
 
 ## Getting started
 
-### 1. Create + provision the broker HOME
+### 1. Provision the broker HOME: `git-broker-mcp init`
+
+```sh
+git-broker-mcp init            # guided terminal wizard
+git-broker-mcp init --no-input # scripting: structure only + printed instructions
+```
 
 Git subprocesses run with an **isolated, broker-owned `HOME`** — they
 deliberately cannot see your real home directory (see
-[Configuration](#configuration) for why a separate folder). Create and
-provision it **before** running the config editor, so the editor can prefill
-the host identity from it. Default location when `git.home_dir` is unset (a
-`home/` sibling of the default `config.json`):
+[Configuration](#configuration) for why a separate folder). `init` creates
+the config directory and the broker HOME with verified permissions
+(`0700`/`0600` on POSIX) and walks you through:
+
+- the **git identity** (`[user] name`/`email` in the broker HOME's
+  `.gitconfig` — the config editor prefills `host_identity` from it in
+  step 2),
+- **per-host SSH keys** (`ssh-keygen -t ed25519`, per-host filenames,
+  `.ssh/config` Host blocks) and **known_hosts** (`ssh-keyscan` with a
+  trust-on-first-use warning and fingerprint display),
+- the **HTTPS credential structure** (`credential.helper store` plus an
+  empty `0600 .git-credentials`; tokens themselves are entered manually —
+  init never asks for secrets).
+
+It is **idempotent and never clobbers**: re-runs detect existing files and
+keys and only add what is missing. Default locations (override with
+`--home-dir`, mirroring `git.home_dir`; `--config-file` derives the config
+directory):
 
 | OS | Default broker HOME |
 |---|---|
@@ -60,33 +79,19 @@ the host identity from it. Default location when `git.home_dir` is unset (a
 | macOS | `~/Library/Application Support/git-broker-mcp/home` |
 | Linux | `~/.config/git-broker-mcp/home` (or `$XDG_CONFIG_HOME/git-broker-mcp/home`) |
 
-```sh
-mkdir -p <broker-home>     # e.g. mkdir -p ~/.config/git-broker-mcp/home
-```
-
-Put what your setup needs inside (if you skip this, the broker auto-creates
-the directory mode `0700` on first start — but empty):
-
-- **`.gitconfig`** — with `[user] name` / `email` (the config editor prefills
-  `host_identity` from these in step 2) and, for HTTPS remotes, a
-  `credential` helper (e.g. `credential.helper store` plus a
-  `.git-credentials` file).
-- **`.ssh/`** — for SSH remotes: your key(s) and `known_hosts`
-  (e.g. `cp -r ~/.ssh <broker-home>/`).
-
-Skip the credential parts if your remotes need no authentication (local
-paths, public HTTPS reads) — the identity prefill then falls back to a
-placeholder you can edit in the editor. Optional: set `git.home_dir` in the
-config to point at a directory you control instead (must be an absolute
-path).
-
-Note: this provisioning applies to **git** only. The `gh`/`glab` CLIs used by
-the PR/MR tools inherit the host user's own CLI auth by default (override
-with `forge.gh_config_dir` / `forge.glab_config_dir`).
+`init` never writes `config.json` (the config editor owns that) and prints a
+pointer to [docs/reverse-proxy.md](docs/reverse-proxy.md) for operators
+exposing the broker beyond localhost. Prefer to provision by hand, use a
+custom `git.home_dir`, or run on an air-gapped host? See
+[Appendix: manual broker HOME provisioning](#appendix-manual-broker-home-provisioning).
 
 Without provisioned credentials, fetches of authentication-requiring remotes
 fail closed (askpass exits 1, ssh `BatchMode`) rather than prompting or
 leaking the server's environment.
+
+Note: this provisioning applies to **git** only. The `gh`/`glab` CLIs used by
+the PR/MR tools inherit the host user's own CLI auth by default (override
+with `forge.gh_config_dir` / `forge.glab_config_dir`).
 
 ### 2. Create the config: `git-broker-mcp config`
 
@@ -120,8 +125,9 @@ git-broker-mcp serve --config-file /path/to/config.json
 On POSIX the config file must be mode `0600` (the broker refuses to start
 otherwise: `chmod 600 config.json`). On Windows the user-profile location
 above keeps it out of other users' reach. If you skipped step 1, the first
-start creates an empty broker-owned `HOME` (mode `0700`) — provision it per
-step 1 and restart.
+start creates an empty broker-owned `HOME` (mode `0700`) — run
+`git-broker-mcp init` (or provision manually per the appendix below) and
+restart.
 
 ### 4. Connect a client/agent
 
@@ -204,6 +210,31 @@ Pass `--base <sha-or-ref>` to replay an existing commit range `<base>..HEAD`
 instead of creating a demo commit. Most users can skip this step — it is
 meant for initial-setup confidence and troubleshooting.
 
+### Appendix: manual broker HOME provisioning
+
+The alternative to `git-broker-mcp init` — for custom `git.home_dir` setups,
+air-gapped hosts, or operators who prefer the explicit path. Create the
+broker HOME yourself (default locations in step 1's table; the broker
+auto-creates it mode `0700` on first start if missing, but empty) and put
+what your setup needs inside:
+
+- **`.gitconfig`** (mode `0600`) — with `[user] name` / `email` (the config
+  editor prefills `host_identity` from these in step 2) and, for HTTPS
+  remotes, a `credential` helper (e.g. `credential.helper store` plus a
+  `.git-credentials` file, mode `0600`, with
+  `https://<user>:<token>@<host>` lines).
+- **`.ssh/`** (mode `0700`) — for SSH remotes: your key(s), `config` Host
+  blocks (`IdentityFile` + `IdentitiesOnly yes` per host), and `known_hosts`
+  (e.g. `cp -r ~/.ssh <broker-home>/`). Without `known_hosts` every SSH
+  remote fails closed under `BatchMode=yes`.
+
+Skip the credential parts if your remotes need no authentication (local
+paths, public HTTPS reads) — the identity prefill then falls back to a
+placeholder you can edit in the editor. Optional: set `git.home_dir` in the
+config to point at a directory you control instead (must be an absolute
+path). `init` targets the default home, so a custom `git.home_dir` is
+provisioned manually per this appendix.
+
 ## Configuration
 
 The config file is JSON. Minimal example:
@@ -272,7 +303,8 @@ from the host CLIs' standard config dirs (override with
 
 **The broker-owned HOME — why a separate folder.** Git subprocesses run with
 an isolated, broker-owned `HOME` (default: a `home/` sibling of `config.json`,
-provisioned in *Getting started* step 1; override with `git.home_dir`).
+provisioned by `git-broker-mcp init` in *Getting started* step 1 — or
+manually per the appendix; override with `git.home_dir`).
 Keeping it separate from your real home directory buys:
 
 - **No credential leakage** — subprocesses cannot see your real `~/.ssh`,

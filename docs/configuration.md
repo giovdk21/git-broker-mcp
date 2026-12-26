@@ -44,7 +44,7 @@ Minimal example:
 | `tokens.<id>.push.deny` | `["main", "master"]` | Protected branches; explicit `[]` protects nothing |
 | `audit.path` | required | JSONL audit log path (parent dirs created, mode `0600`) |
 | `git.binary` | PATH lookup | Absolute path override; `.exe` suffix auto-tried on Windows |
-| `git.home_dir` | `%APPDATA%\git-broker-mcp\home` (Windows), `~/Library/Application Support/git-broker-mcp/home` (macOS), `~/.config/git-broker-mcp/home` (Linux; `$XDG_CONFIG_HOME` respected) — a `home/` sibling of the default `config.json`, created automatically on first start | Broker-owned `HOME` for git subprocesses — provision credentials + identity here (see README *Getting started*, step 1, and *Configuration* for the rationale) |
+| `git.home_dir` | `%APPDATA%\git-broker-mcp\home` (Windows), `~/Library/Application Support/git-broker-mcp/home` (macOS), `~/.config/git-broker-mcp/home` (Linux; `$XDG_CONFIG_HOME` respected) — a `home/` sibling of the default `config.json`, created automatically on first start | Broker-owned `HOME` for git subprocesses — provision credentials + identity here. `git-broker-mcp init` provisions the default home (permissions, git identity, per-host SSH keys, known_hosts, HTTPS credential structure); a custom `git.home_dir` is provisioned manually (README appendix). See README *Getting started* step 1 and *Configuration* for the rationale |
 | `git.timeout_seconds` | `30` | Per-command timeout |
 | `git.fetch_timeout_seconds` | `120` | Fetch timeout |
 | `git.fetch_throttle_seconds` | `30` | Min interval between fetches of one repo |
