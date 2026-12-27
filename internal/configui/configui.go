@@ -13,7 +13,8 @@
 //     browsers cannot reveal absolute paths to a page.
 //   - Scanning is server-side via repos.Scanner, so repo IDs and forge
 //     badges match serve exactly.
-//   - Idle timeout (~5 min, paused while a request is in flight), Ctrl-C
+//   - Idle timeout (~10 min, paused while a request is in flight; the page
+//     shows a live countdown + Extend button that reset it), Ctrl-C
 //     exits without saving, save shuts the server down immediately.
 package configui
 
@@ -41,8 +42,9 @@ import (
 )
 
 // DefaultIdleTimeout is how long the editor waits without any request
-// before exiting without saving.
-const DefaultIdleTimeout = 5 * time.Minute
+// before exiting without saving. The page shows a live countdown plus an
+// Extend button (POST /api/extend); any request resets the timer.
+const DefaultIdleTimeout = 10 * time.Minute
 
 // maxRequestBytes caps JSON request bodies (save state, scan roots, …).
 const maxRequestBytes = 1 << 20
@@ -193,6 +195,15 @@ func (s *Server) track(h http.Handler) http.Handler {
 	})
 }
 
+// idleDeadlineUnix returns the unix time at which the idle timeout fires if
+// no further request arrives (lastAct + IdleTimeout). Every request moves it
+// (track records activity) — that is what the page's Extend button relies on.
+func (s *Server) idleDeadlineUnix() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastAct.Add(s.opts.IdleTimeout).Unix()
+}
+
 func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 	rest := strings.TrimPrefix(r.URL.Path, "/"+s.pathToken)
 	if rest == "" {
@@ -211,6 +222,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.methodPost(w, r, s.handlePickFolder)
 	case "/api/reveal":
 		s.methodPost(w, r, s.handleReveal)
+	case "/api/extend":
+		s.methodPost(w, r, s.handleExtend)
 	case "/api/save":
 		s.methodPost(w, r, s.handleSave)
 	default:
@@ -365,6 +378,10 @@ type pageState struct {
 	Grants        map[string]map[string]string `json:"grants"` // repo ID → token ID → tier
 	Advanced      advancedState                `json:"advanced"`
 	ScanError     string                       `json:"scan_error,omitempty"`
+	// IdleTimeoutSeconds / IdleDeadlineUnix drive the page's idle countdown.
+	// The deadline is lastAct+IdleTimeout and moves on every request.
+	IdleTimeoutSeconds int   `json:"idle_timeout_seconds"`
+	IdleDeadlineUnix   int64 `json:"idle_deadline_unix"`
 }
 
 // saveRequest is the full editor state POSTed on save.
@@ -451,12 +468,14 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	st := pageState{
-		ConfigExisted: existed,
-		ConfigPath:    s.opts.ConfigPath,
-		Roots:         cfg.Scan.Roots,
-		Tokens:        []tokenState{},
-		Grants:        grantsOf(cfg),
-		Advanced:      advancedOf(cfg),
+		ConfigExisted:      existed,
+		ConfigPath:         s.opts.ConfigPath,
+		Roots:              cfg.Scan.Roots,
+		Tokens:             []tokenState{},
+		Grants:             grantsOf(cfg),
+		Advanced:           advancedOf(cfg),
+		IdleTimeoutSeconds: int(s.opts.IdleTimeout / time.Second),
+		IdleDeadlineUnix:   s.idleDeadlineUnix(),
 	}
 	ids := make([]string, 0, len(cfg.Tokens))
 	for id := range cfg.Tokens {
@@ -495,7 +514,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"repos": found})
+	writeJSON(w, http.StatusOK, map[string]any{"repos": found, "idle_deadline_unix": s.idleDeadlineUnix()})
 }
 
 func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
@@ -507,7 +526,7 @@ func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cancelled {
-		writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+		writeJSON(w, http.StatusOK, map[string]any{"cancelled": true, "idle_deadline_unix": s.idleDeadlineUnix()})
 		return
 	}
 	fi, statErr := os.Stat(path)
@@ -515,7 +534,7 @@ func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": fmt.Sprintf("%q is not an existing absolute directory path", path)})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"path": path})
+	writeJSON(w, http.StatusOK, map[string]any{"path": path, "idle_deadline_unix": s.idleDeadlineUnix()})
 }
 
 func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request) {
@@ -545,7 +564,14 @@ func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request) {
 		Status: "ok",
 		Params: map[string]any{"token_id": req.TokenID},
 	})
-	writeJSON(w, http.StatusOK, map[string]string{"secret": secret})
+	writeJSON(w, http.StatusOK, map[string]any{"secret": secret, "idle_deadline_unix": s.idleDeadlineUnix()})
+}
+
+// handleExtend is the page's "Extend session" action: the POST itself resets
+// the idle timer (track records every request), and the response carries the
+// new deadline so the page countdown resynchronizes.
+func (s *Server) handleExtend(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"idle_deadline_unix": s.idleDeadlineUnix()})
 }
 
 func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {

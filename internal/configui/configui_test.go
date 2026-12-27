@@ -770,6 +770,67 @@ func TestIdleTimeoutExits(t *testing.T) {
 	}
 }
 
+func TestExtendResetsIdleTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	auditBuf := &bytes.Buffer{}
+	s, err := New(Options{
+		ConfigPath:  path,
+		Audit:       audit.New(auditBuf, "test"),
+		IdleTimeout: 2 * time.Second, // seconds-granularity deadlines need margin
+		PickFolder:  func(ctx context.Context) (string, bool, error) { return "", true, nil },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	base, ch := runEditor(t, s)
+
+	// The page render embeds the idle countdown fields.
+	res, err := http.Get(base)
+	if err != nil {
+		t.Fatalf("GET page: %v", err)
+	}
+	body, _ := io.ReadAll(res.Body)
+	res.Body.Close()
+	if !strings.Contains(string(body), "idle_deadline_unix") || !strings.Contains(string(body), "idle_timeout_seconds") {
+		t.Errorf("page render missing idle countdown fields")
+	}
+
+	// Let half the timeout pass, then extend: the deadline must move into
+	// the future and the server must still be alive past the original
+	// deadline (the extend request reset the idle timer).
+	time.Sleep(1 * time.Second)
+	var extResp map[string]any
+	if code := postJSON(t, base+"api/extend", map[string]any{}, &extResp); code != http.StatusOK {
+		t.Fatalf("extend: HTTP %d %v", code, extResp)
+	}
+	deadline, ok := extResp["idle_deadline_unix"].(float64)
+	if !ok || deadline <= float64(time.Now().Unix()) {
+		t.Errorf("extend deadline = %v, want a future unix time", extResp["idle_deadline_unix"])
+	}
+	time.Sleep(1500 * time.Millisecond) // past the original 2s deadline, before the extended one
+	select {
+	case res := <-ch:
+		t.Fatalf("editor exited early after extend: reason=%q err=%v", res.reason, res.err)
+	default:
+	}
+
+	// And it still exits on idle eventually (nothing saved).
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			t.Fatalf("Run: %v", res.err)
+		}
+		if res.reason != "idle" {
+			t.Errorf("reason = %q, want idle", res.reason)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("editor did not exit on idle timeout after extend")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Errorf("config file exists after idle exit: %v", err)
+	}
+}
+
 func TestInterruptExitsWithoutSaving(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	auditBuf := &bytes.Buffer{}

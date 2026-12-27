@@ -17,24 +17,37 @@ import (
 // f's result plus everything written to stderr.
 func captureStderr(t *testing.T, f func() int) (int, string) {
 	t.Helper()
+	return captureStream(t, &os.Stderr, f)
+}
+
+// captureStream redirects *stream to a pipe, runs f, and returns f's
+// result plus everything written to it. The pipe is drained in a
+// goroutine: writing more than the OS pipe buffer while nobody reads
+// would block f forever (this deadlocked TestInitWiring once init's
+// --no-input output grew past the buffer).
+func captureStream(t *testing.T, stream **os.File, f func() int) (int, string) {
+	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		t.Fatalf("pipe: %v", err)
 	}
-	old := os.Stderr
-	os.Stderr = w
-	defer func() { os.Stderr = old }()
+	old := *stream
+	*stream = w
+	defer func() { *stream = old }()
+
+	done := make(chan string, 1)
+	go func() {
+		var buf bytes.Buffer
+		_, _ = io.Copy(&buf, r)
+		done <- buf.String()
+	}()
 
 	code := f()
 	w.Close()
-	os.Stderr = old
-
-	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, r); err != nil {
-		t.Fatalf("read stderr: %v", err)
-	}
+	*stream = old
+	out := <-done
 	r.Close()
-	return code, buf.String()
+	return code, out
 }
 
 func TestUnknownSubcommand(t *testing.T) {
@@ -108,27 +121,11 @@ func TestServeBadConfig(t *testing.T) {
 }
 
 // captureStdout runs f with os.Stdout redirected to a pipe and returns
-// f's result plus everything written to stdout.
+// f's result plus everything written to stdout. Drained concurrently —
+// see captureStream.
 func captureStdout(t *testing.T, f func() int) (int, string) {
 	t.Helper()
-	r, w, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
-	}
-	old := os.Stdout
-	os.Stdout = w
-	defer func() { os.Stdout = old }()
-
-	code := f()
-	w.Close()
-	os.Stdout = old
-
-	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, r); err != nil {
-		t.Fatalf("read stdout: %v", err)
-	}
-	r.Close()
-	return code, buf.String()
+	return captureStream(t, &os.Stdout, f)
 }
 
 // TestHelpListsSubcommands checks the top-level help (any spelling) exits 0

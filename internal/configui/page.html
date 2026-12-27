@@ -205,6 +205,8 @@
      stretch them to 100% and center the glyph in the oversized box. */
   .adv-grid input:not([type="checkbox"]), .adv-grid select, .adv-grid textarea { width: 100%; }
   .adv-grid .full { grid-column: 1 / -1; }
+  #idle-bar { display: flex; align-items: center; gap: 10px; margin-top: 6px; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  #idle-countdown.idle-critical { color: var(--danger); font-weight: 700; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -216,6 +218,10 @@
   <header>
     <h1>git-broker-mcp <span class="badge">config editor</span></h1>
     <p id="header-sub"></p>
+    <div id="idle-bar">
+      <span id="idle-countdown" title="The editor exits without saving when this reaches zero. Any server request (scan, folder picker, reveal) resets it; Extend resets it on demand. Client-side typing makes no requests and does not extend the session."></span>
+      <button id="idle-extend" type="button" class="small">Extend session</button>
+    </div>
   </header>
 
   <div id="saved-banner" class="ok-box" hidden>
@@ -456,7 +462,41 @@ function grantsFor(repoId) {
 /* ---------- header ---------- */
 $('header-sub').textContent =
   (STATE.config_existed ? 'Editing ' : 'Creating ') + STATE.config_path +
-  ' — saves are atomic (mode 0600); this editor exits after save or ~5 minutes idle.';
+  ' — saves are atomic (mode 0600); this editor exits after save or when the idle countdown reaches zero.';
+
+/* ---------- idle countdown + extend ---------- */
+// The server embeds the idle deadline; every request moves it, and scan /
+// pick-folder / reveal / extend responses carry the new deadline so this
+// countdown resynchronizes via syncIdleDeadline. Client-side typing makes no
+// requests, so it does NOT extend the session — the Extend button does.
+let idleDeadlineMs = (STATE.idle_deadline_unix || 0) * 1000;
+function syncIdleDeadline(unixSec) {
+  if (unixSec) { idleDeadlineMs = unixSec * 1000; tickIdle(); }
+}
+function tickIdle() {
+  const el = $('idle-countdown');
+  if (state.saved) { el.textContent = ''; return; }
+  const remainingMs = idleDeadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    el.textContent = 'idle timeout reached — exiting without saving';
+    el.classList.add('idle-critical');
+    return;
+  }
+  const totalSec = Math.ceil(remainingMs / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  el.textContent = 'idle exit in ' + m + ':' + String(s).padStart(2, '0');
+  el.classList.toggle('idle-critical', totalSec < 120); // turns red under 2 minutes
+}
+setInterval(tickIdle, 1000);
+tickIdle();
+$('idle-extend').addEventListener('click', async () => {
+  hideError();
+  try {
+    const res = await api('api/extend', {});
+    syncIdleDeadline(res.idle_deadline_unix);
+  } catch (e) { showError('Extend failed: ' + e.message); }
+});
 if (STATE.scan_error) {
   const box = $('scan-error');
   box.hidden = false;
@@ -508,6 +548,7 @@ $('add-folder').addEventListener('click', async () => {
   setRootStatus('Opening the folder dialog on the host…');
   try {
     const res = await api('api/pick-folder', {});
+    syncIdleDeadline(res.idle_deadline_unix);
     if (res.cancelled) { setRootStatus('Folder dialog cancelled.'); return; }
     addRoot(res.path);
   } catch (e) {
@@ -534,6 +575,7 @@ async function rescan() {
       max_depth: readAdvanced().max_depth,
       exclude: readAdvanced().exclude,
     });
+    syncIdleDeadline(res.idle_deadline_unix);
     state.repos = res.repos || [];
     pruneGrants();
     renderScanStatus(state.repos.length === 0
@@ -607,6 +649,7 @@ async function revealSecret(t, textEl, btnEl) {
     // The reveal is audit-logged server-side. New tokens carry their
     // secret client-side; existing ones are fetched from the loaded config.
     const res = await api('api/reveal', { token_id: t.id, secret: t.secret || undefined });
+    syncIdleDeadline(res.idle_deadline_unix);
     textEl.textContent = 'secret: ' + res.secret;
     textEl.dataset.shown = '1';
     btnEl.textContent = 'hide';

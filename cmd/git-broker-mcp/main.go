@@ -152,7 +152,7 @@ func runInit(args []string) int {
 
 // runConfig runs the one-shot web config editor: bind 127.0.0.1 on an
 // ephemeral port, print + auto-open the tokened URL, and exit after save,
-// ~5 minutes idle, or Ctrl-C.
+// ~10 minutes idle (extendable from the page), or Ctrl-C.
 func runConfig(args []string) int {
 	flags := flag.NewFlagSet("config", flag.ContinueOnError)
 	defaultPath, err := config.DefaultPath()
@@ -234,7 +234,7 @@ func runConfig(args []string) int {
 	}
 	url := "http://" + ln.Addr().String() + "/" + editor.PathToken() + "/"
 	fmt.Fprintf(os.Stderr, "config editor: %s\n", url)
-	fmt.Fprintf(os.Stderr, "editing %s — the editor exits after save, ~5 minutes idle, or Ctrl-C\n", *configPath)
+	fmt.Fprintf(os.Stderr, "editing %s — the editor exits after save, ~%d minutes idle (extendable from the page), or Ctrl-C\n", *configPath, int(configui.DefaultIdleTimeout/time.Minute))
 	if !*noBrowser {
 		if err := configui.OpenBrowser(url); err != nil {
 			fmt.Fprintf(os.Stderr, "could not open a browser automatically (%v) — open the URL above manually\n", err)
@@ -252,7 +252,7 @@ func runConfig(args []string) int {
 	case "saved":
 		fmt.Printf("configuration saved to %s — restart the broker to apply\n", *configPath)
 	case "idle":
-		fmt.Fprintln(os.Stderr, "no activity for 5 minutes — exiting without saving")
+		fmt.Fprintf(os.Stderr, "no activity for %d minutes — exiting without saving\n", int(configui.DefaultIdleTimeout/time.Minute))
 	default:
 		fmt.Fprintln(os.Stderr, "exiting without saving")
 	}
