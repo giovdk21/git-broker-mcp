@@ -16,7 +16,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 )
 
-// Merge-tier (phase 4) and forge-extras (phase 4.5) tests. Fully offline:
+// Merge-tier and forge-extras tests. Fully offline:
 // gh/glab are faked by this test binary (internal/forge/fakecli), scripted
 // via response files in the repo directory. Fixtures that need real git
 // (branch validation, ref resolution) are gated by integrationTest; the rest

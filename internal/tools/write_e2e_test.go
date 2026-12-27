@@ -451,8 +451,8 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 }
 
 // TestWriteTierACLDenial checks that a read-tier token cannot use
-// commit-tier or push-tier tools. (pull moved to read tier in phase 9 —
-// it is read-only on the host; see tier_split_test.go for the full
+// commit-tier or push-tier tools. (pull is read-only on the host and
+// sits in the read tier; see tier_split_test.go for the full
 // four-tier boundary matrix.)
 func TestWriteTierACLDenial(t *testing.T) {
 	f := newWriteFixture(t)

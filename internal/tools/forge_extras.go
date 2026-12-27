@@ -16,11 +16,11 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 )
 
-// Forge extras (phase 4.5): CI status, PR/MR listing, comment reading, and
+// Forge extras: CI status, PR/MR listing, comment reading, and
 // comment posting. ACL mapping (settled): read-only forge views — ci_status,
 // list_prs, pr_comments, pr_status — require the read tier; the forge-side
 // mutation add_pr_comment requires read+commit+push (trust-equivalent to
-// push: it spends the host's forge credentials); the phase-4 lifecycle tools
+// push: it spends the host's forge credentials); the merge-tier lifecycle tools
 // require read+commit+push+merge.
 //
 // Comment bodies and check names are third-party-controlled content that

@@ -322,7 +322,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 		},
 		createBranchTool(d, tokenID)))
 
-	// ---- Merge tier (phase 4): PR/MR lifecycle via the host's gh/glab ----
+	// ---- Merge tier: PR/MR lifecycle via the host's gh/glab ----
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "create_pr",
@@ -384,7 +384,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 		},
 		mergePRTool(d, tokenID)))
 
-	// ---- Forge extras (phase 4.5) ----
+	// ---- Forge extras ----
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "ci_status",

@@ -892,7 +892,7 @@ func TestHostIdentityHintPrefill(t *testing.T) {
 	}
 }
 
-// TestPageFourTierUI locks the phase-9 four-tier checkbox hierarchy in the
+// TestPageFourTierUI locks the four-tier checkbox hierarchy (ADR 0005) in the
 // rendered page: four permission checkboxes (read/commit/push/merge), the
 // four new tier strings in the bulk setter, and no leftover three-tier
 // strings anywhere in the page.

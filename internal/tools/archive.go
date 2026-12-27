@@ -21,7 +21,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 )
 
-// Phase 7 — bootstrap archive mode: initial imports too large for
+// Bootstrap archive mode (ADR 0010): initial imports too large for
 // apply_commits patches (4 MiB/patch, 16 MiB/call) travel as ONE tar.gz
 // archive over the data plane, are hardened on extraction under the
 // configured archive.* caps, and land as a single squashed commit through

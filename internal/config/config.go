@@ -210,7 +210,7 @@ type ForgeConfig struct {
 const DefaultForgeTimeout = 60 * time.Second
 
 // ArchiveConfig configures archive transfer caps. One set is shared by the
-// phase 7 bootstrap archive UPLOAD and the clone archive DOWNLOAD. All
+// bootstrap archive UPLOAD and the clone archive DOWNLOAD. All
 // fields are in MB (operators think in MB, not bytes); zero or omitted means
 // the default applies. Caps bound disk usage, not memory: extraction and
 // transfer stream, but a small compressed archive can expand to many GB
@@ -461,7 +461,7 @@ func Validate(cfg *Config) error {
 		add("forge.timeout_seconds must be >= 0 (0 means the default applies)")
 	}
 
-	// archive transfer caps (phase 7 bootstrap upload + clone download
+	// archive transfer caps (bootstrap upload + clone download
 	// share one set)
 	for name, v := range map[string]int{
 		"upload_max_mb": cfg.Archive.UploadMaxMB,

@@ -155,8 +155,7 @@ func TestPushDeniedByRules(t *testing.T) {
 // TestPushNonFastForwardRejected checks the broker never force-pushes: after
 // rewriting local history, the push is a non-fast-forward and git's
 // fast-forward-only default rejects it, leaving the remote unchanged.
-// (Force-push was removed entirely — settled post-phase-5 decision, see
-// tmp/plan-overview.md.)
+// (Force-push was removed entirely — see ADR 0003.)
 func TestPushNonFastForwardRejected(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t)

@@ -15,7 +15,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 )
 
-// Merge-tier tools (phase 4): the PR/MR lifecycle on GitHub and GitLab repos,
+// Merge-tier tools: the PR/MR lifecycle on GitHub and GitLab repos,
 // routed host-side through internal/forge. All forge coordinates (repo slug,
 // host) come from the clone's origin — clients supply only the repo ID and
 // PR/MR numbers. Forge-side permission failures (the host credential lacks

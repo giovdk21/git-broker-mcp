@@ -23,7 +23,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/tools"
 )
 
-// Four-tier ACL model (phase 9): read < read+commit < read+commit+push <
+// Four-tier ACL model (ADR 0005): read < read+commit < read+commit+push <
 // read+commit+push+merge. These tests lock the tool-to-tier mapping at the
 // MCP handler level — the tier constants registered in registerTools, not
 // re-specified copies.
@@ -216,7 +216,7 @@ func tierArgs(extra map[string]any) map[string]any {
 }
 
 // TestTierSplitReadTier locks the read-tier tool set: pull and pr_status
-// moved DOWN to read in phase 9 (both are read-only on the host); the
+// moved DOWN to read (both are read-only on the host); the
 // commit/push/merge tools stay denied.
 func TestTierSplitReadTier(t *testing.T) {
 	f := newTierFixture(t)
