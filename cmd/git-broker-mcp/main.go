@@ -6,7 +6,7 @@
 //
 //	git-broker-mcp serve  --config-file config.json   (default; long-running server)
 //	git-broker-mcp config [--config-file config.json] [--no-browser]  (one-shot config UI)
-//	git-broker-mcp init   [--config-file config.json] [--home-dir dir] [--no-input]  (provisioning wizard)
+//	git-broker-mcp init   [--config-file config.json] [--home-dir dir] [--no-input] [--keyscan host]  (provisioning wizard)
 //	git-broker-mcp help                                 (top-level usage)
 //	git-broker-mcp --version                            (print version and exit)
 package main
@@ -89,10 +89,12 @@ Usage:
   git-broker-mcp config [--config-file <path>] [--no-browser]
                                                      one-shot web config editor; creates the
                                                      config file on save when it is missing
-  git-broker-mcp init [--config-file <path>] [--home-dir <dir>] [--no-input]
+  git-broker-mcp init [--config-file <path>] [--home-dir <dir>] [--no-input] [--keyscan <host>]
                                                      provisioning wizard: creates the config dir +
                                                      broker HOME (permissions, git identity, SSH
                                                      keys); run it before config on a fresh host
+                                                     (--keyscan explicitly enables ssh-keyscan
+                                                     automation per host in --no-input mode)
   git-broker-mcp help                                show this help
   git-broker-mcp --version                           print the version and exit
 
@@ -100,6 +102,16 @@ On a fresh host, run "git-broker-mcp init" first, then "git-broker-mcp config".
 See "git-broker-mcp serve --help", "git-broker-mcp config --help", and
 "git-broker-mcp init --help" for subcommand flags.
 `)
+}
+
+// stringListFlag collects a repeatable string flag (e.g. --keyscan <host>).
+type stringListFlag []string
+
+func (f *stringListFlag) String() string { return strings.Join(*f, ",") }
+
+func (f *stringListFlag) Set(v string) error {
+	*f = append(*f, v)
+	return nil
 }
 
 // runInit runs the provisioning wizard: create the config directory and the
@@ -115,6 +127,8 @@ func runInit(args []string) int {
 	configPath := flags.String("config-file", defaultPath, "path to the JSON config file (derives the config directory and detects an existing config; init never writes it)")
 	homeDir := flags.String("home-dir", "", "broker HOME to provision (default: the standard broker HOME; mirrors git.home_dir)")
 	noInput := flags.Bool("no-input", false, "non-interactive: create directories + structure only, print manual instructions")
+	var keyscanHosts stringListFlag
+	flags.Var(&keyscanHosts, "keyscan", "explicitly enable ssh-keyscan automation for <host> (repeatable; --no-input mode only — interactive mode asks per host, default No; scanning is trust-on-first-use)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -122,11 +136,12 @@ func runInit(args []string) int {
 		return 2
 	}
 	err = provision.Run(context.Background(), provision.Options{
-		ConfigPath: *configPath,
-		HomeDir:    *homeDir,
-		In:         os.Stdin,
-		Out:        os.Stdout,
-		NoInput:    *noInput,
+		ConfigPath:   *configPath,
+		HomeDir:      *homeDir,
+		In:           os.Stdin,
+		Out:          os.Stdout,
+		NoInput:      *noInput,
+		KeyscanHosts: keyscanHosts,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "git-broker-mcp: init: %v\n", err)

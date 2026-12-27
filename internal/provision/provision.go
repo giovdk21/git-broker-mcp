@@ -52,6 +52,13 @@ type Options struct {
 	// NoInput runs non-interactively: directories + structure only, then
 	// printed manual instructions. For scripting.
 	NoInput bool
+	// KeyscanHosts lists hosts for which ssh-keyscan automation is
+	// EXPLICITLY enabled (the --keyscan flag, repeatable). Honored in
+	// --no-input mode: those hosts are scanned after the structure is
+	// created (with the TOFU warning and fingerprint display). Interactive
+	// mode ignores the list (it asks per host, default No) and prints a
+	// note. Manual known_hosts provisioning remains the default everywhere.
+	KeyscanHosts []string
 	// Binary overrides (absolute paths; empty = PATH lookup through
 	// gitx.ResolveBinary, .exe-aware on Windows). Also the test seam for
 	// fake ssh tooling (internal/provision/fakessh).
@@ -160,9 +167,26 @@ func (w *wizard) run() error {
 		if err := w.createStructure(); err != nil {
 			return err
 		}
+		// ssh-keyscan automation is skipped in --no-input mode unless
+		// explicitly enabled per host via --keyscan (manual-first default:
+		// scanning accepts host keys over the network without verification).
+		for _, host := range w.opts.KeyscanHosts {
+			if err := validateHost(host); err != nil {
+				w.printf("skipping --keyscan %q: %v\n", host, err)
+				continue
+			}
+			w.printf("\n--- %s ---\n", host)
+			w.printf("ssh-keyscan automation explicitly enabled for %s via --keyscan.\n", host)
+			if err := w.runKeyscan(host, filepath.Join(w.st.HomeDir, ".ssh", "known_hosts")); err != nil {
+				return err
+			}
+		}
 		w.printManualInstructions()
 		w.summary()
 		return nil
+	}
+	if len(w.opts.KeyscanHosts) > 0 {
+		w.printf("note: --keyscan applies to --no-input mode; interactive mode asks per host (default No).\n\n")
 	}
 	if err := w.createStructure(); err != nil {
 		return err
@@ -399,8 +423,12 @@ func (w *wizard) printManualInstructions() {
 	w.printf("  2. SSH remotes: put per-host keys in %s (0700) — e.g. generate with\n", filepath.Join(home, ".ssh"))
 	w.printf("     ssh-keygen -t ed25519 -f %s/id_ed25519_<host> -N \"\" -C \"git-broker-mcp <host>\"\n", filepath.Join(home, ".ssh"))
 	w.printf("     and add a Host <host> block (IdentityFile, IdentitiesOnly yes) to\n")
-	w.printf("     %s; populate known_hosts (ssh-keyscan <host>) or every SSH remote\n", filepath.Join(home, ".ssh", "config"))
-	w.printf("     fails closed under BatchMode=yes.\n")
+	w.printf("     %s.\n", filepath.Join(home, ".ssh", "config"))
+	w.printf("     known_hosts: provision MANUALLY per\n")
+	w.printf("     docs/configuration.md#manually-provisioning-ssh-known_hosts — verify the host-key\n")
+	w.printf("     fingerprint out of band before first use (ssh-keyscan alone is trust-on-first-use).\n")
+	w.printf("     Automation is an explicit opt-in: --keyscan <host>. Without known_hosts every SSH\n")
+	w.printf("     remote fails closed under BatchMode=yes.\n")
 	w.printf("  3. HTTPS remotes: set credential.helper store and add\n")
 	w.printf("     https://<user>:<token>@<host> lines to %s (0600).\n", filepath.Join(home, ".git-credentials"))
 	w.printf("  4. Forge CLIs: gh/glab auth is inherited from the host user's CLI config.\n")

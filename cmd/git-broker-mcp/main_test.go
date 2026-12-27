@@ -286,3 +286,36 @@ func TestInitHint(t *testing.T) {
 		t.Errorf("provisioned home must not hint, got: %q", notice)
 	}
 }
+
+// TestInitKeyscanFlag checks the repeatable --keyscan flag: the list type
+// accumulates values, and the wiring reaches provision (an invalid hostname
+// is skipped before any binary resolves, so this test needs no network).
+func TestInitKeyscanFlag(t *testing.T) {
+	var f stringListFlag
+	if err := f.Set("github.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Set("git.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.String(); got != "github.com,git.example.com" {
+		t.Errorf("String() = %q", got)
+	}
+	if len(f) != 2 {
+		t.Errorf("len = %d, want 2", len(f))
+	}
+
+	dir := t.TempDir()
+	code, out := captureStdout(t, func() int {
+		return run([]string{"init", "--no-input",
+			"--config-file", filepath.Join(dir, "config.json"),
+			"--home-dir", filepath.Join(dir, "home"),
+			"--keyscan", "bad host"}) // invalid: skipped before any scan
+	})
+	if code != 0 {
+		t.Errorf("exit code = %d, want 0", code)
+	}
+	if !strings.Contains(out, `skipping --keyscan "bad host"`) {
+		t.Errorf("output should report the skipped --keyscan host:\n%s", out)
+	}
+}

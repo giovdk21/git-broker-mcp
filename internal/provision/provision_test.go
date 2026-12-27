@@ -147,7 +147,7 @@ func TestRunNoInput(t *testing.T) {
 		t.Error("init must not write config.json")
 	}
 	outStr := out.String()
-	for _, want := range []string{"Manual provisioning steps", "docs/reverse-proxy.md", "git-broker-mcp config"} {
+	for _, want := range []string{"Manual provisioning steps", "docs/reverse-proxy.md", "git-broker-mcp config", "docs/configuration.md#manually-provisioning-ssh-known_hosts"} {
 		if !strings.Contains(outStr, want) {
 			t.Errorf("output missing %q:\n%s", want, outStr)
 		}

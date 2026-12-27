@@ -146,37 +146,60 @@ func hasHostBlock(config, host string) bool {
 	return false
 }
 
-// knownHostsOffer offers to populate known_hosts via ssh-keyscan, with a
-// clear trust-on-first-use warning and a ssh-keygen -lf fingerprint display
-// so the operator can verify the host key against the forge's published
-// fingerprints. Skipping prints the manual command. Without known_hosts
-// every SSH remote fails closed under BatchMode=yes.
+// knownHostsOffer offers to populate known_hosts via ssh-keyscan. The
+// default is No (manual-first): scanning accepts host keys over the network
+// without verification, so automation requires an explicit Yes. Declining
+// prints the full manual procedure with out-of-band fingerprint
+// verification. Without known_hosts every SSH remote fails closed under
+// BatchMode=yes.
 func (w *wizard) knownHostsOffer(host string) error {
 	khPath := filepath.Join(w.st.HomeDir, ".ssh", "known_hosts")
 	w.printf("known_hosts: without an entry for %s every SSH remote fails closed under BatchMode=yes.\n", host)
-	w.printf("ssh-keyscan is trust-on-first-use: the scanned key is accepted without\n")
-	w.printf("verification — check the displayed fingerprint against %s's published ones.\n", host)
-	yes, err := w.confirm("Populate known_hosts for "+host+" via ssh-keyscan (network)?", false)
+	yes, err := w.confirm("Populate known_hosts for "+host+" via ssh-keyscan (network; trust-on-first-use — a MITM on first contact becomes trusted)", false)
 	if err != nil {
 		return err
 	}
 	if !yes {
-		w.printf("manual: ssh-keyscan %s >> %s (verify the fingerprint against %s's published fingerprints)\n",
-			host, khPath, host)
+		w.printManualKnownHosts(host)
 		return nil
 	}
 	return w.runKeyscan(host, khPath)
 }
 
+// printManualKnownHosts prints the manual known_hosts procedure for one
+// host: out-of-band fingerprint verification first, then the commands, with
+// the TOFU/MITM risk stated and a link to the canonical docs section.
+func (w *wizard) printManualKnownHosts(host string) {
+	khPath := filepath.Join(w.st.HomeDir, ".ssh", "known_hosts")
+	w.printf("known_hosts for %s — provision MANUALLY (recommended over automation):\n", host)
+	w.printf("  1. Get %s's host-key fingerprint OUT OF BAND — from the forge's\n", host)
+	w.printf("     published fingerprints page or docs, over a channel you already trust.\n")
+	w.printf("     Never trust a fingerprint fetched over the same network path you are\n")
+	w.printf("     about to trust.\n")
+	w.printf("  2. Add the host key to %s (created 0600):\n", khPath)
+	w.printf("       ssh-keyscan %s >> %s\n", host, khPath)
+	w.printf("     or copy a verified entry from another machine you trust.\n")
+	w.printf("  3. Verify BEFORE first use: ssh-keygen -lf %s\n", khPath)
+	w.printf("     and compare the SHA256 fingerprint with the out-of-band value.\n")
+	w.printf("Why manual-first: ssh-keyscan alone is trust-on-first-use — a man-in-the-middle\n")
+	w.printf("on first contact becomes trusted permanently (TOFU/MITM risk).\n")
+	w.printf("Full procedure: docs/configuration.md#manually-provisioning-ssh-known_hosts\n")
+}
+
 // runKeyscan scans host's host keys, displays the SHA256 fingerprint via
 // ssh-keygen -lf, and appends the result to known_hosts (created 0600).
-// Idempotent: a host that already has an entry is left untouched (hashed
-// |1| entries cannot be matched — documented limitation).
+// The trust-on-first-use warning is printed before scanning — automation
+// must never run silently. Idempotent: a host that already has an entry is
+// left untouched (hashed |1| entries cannot be matched — documented
+// limitation).
 func (w *wizard) runKeyscan(host, khPath string) error {
 	if data, err := os.ReadFile(khPath); err == nil && knownHostsHas(string(data), host) {
 		w.printf("%s already has an entry for %s — leaving it untouched\n", khPath, host)
 		return nil
 	}
+	w.printf("WARNING: ssh-keyscan is trust-on-first-use — the scanned key is accepted without\n")
+	w.printf("verification; a man-in-the-middle on first contact becomes trusted permanently.\n")
+	w.printf("Check the fingerprint below against %s's published fingerprints (out of band).\n", host)
 	gx, err := w.executor()
 	if err != nil {
 		return err

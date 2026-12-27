@@ -62,8 +62,11 @@ the config directory and the broker HOME with verified permissions
   `.gitconfig` — the config editor prefills `host_identity` from it in
   step 2),
 - **per-host SSH keys** (`ssh-keygen -t ed25519`, per-host filenames,
-  `.ssh/config` Host blocks) and **known_hosts** (`ssh-keyscan` with a
-  trust-on-first-use warning and fingerprint display),
+  `.ssh/config` Host blocks) and **known_hosts** (manual-first: verify
+  host-key fingerprints out of band; `ssh-keyscan` automation is an
+  explicit opt-in — default No interactively, `--keyscan <host>` in
+  `--no-input` mode — with a TOFU warning and fingerprint display; see
+  [docs/configuration.md](docs/configuration.md#manually-provisioning-ssh-known_hosts)),
 - the **HTTPS credential structure** (`credential.helper store` plus an
   empty `0600 .git-credentials`; tokens themselves are entered manually —
   init never asks for secrets).
@@ -224,9 +227,16 @@ what your setup needs inside:
   `.git-credentials` file, mode `0600`, with
   `https://<user>:<token>@<host>` lines).
 - **`.ssh/`** (mode `0700`) — for SSH remotes: your key(s), `config` Host
-  blocks (`IdentityFile` + `IdentitiesOnly yes` per host), and `known_hosts`
-  (e.g. `cp -r ~/.ssh <broker-home>/`). Without `known_hosts` every SSH
-  remote fails closed under `BatchMode=yes`.
+  blocks (`IdentityFile` + `IdentitiesOnly yes` per host), and `known_hosts`.
+  Provision `known_hosts` **manually with out-of-band fingerprint
+  verification** — get the forge's published host-key fingerprint over a
+  channel you already trust, add the key
+  (`ssh-keyscan <host> >> <broker-home>/.ssh/known_hosts` or copy a verified
+  entry), then compare `ssh-keygen -lf` output against that fingerprint
+  before first use. `ssh-keyscan` alone is trust-on-first-use: a
+  man-in-the-middle on first contact becomes trusted permanently. Without
+  `known_hosts` every SSH remote fails closed under `BatchMode=yes`. Full
+  procedure: [docs/configuration.md](docs/configuration.md#manually-provisioning-ssh-known_hosts).
 
 Skip the credential parts if your remotes need no authentication (local
 paths, public HTTPS reads) — the identity prefill then falls back to a

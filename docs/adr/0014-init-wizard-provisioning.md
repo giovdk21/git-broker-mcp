@@ -39,9 +39,16 @@ config schema or capturing secrets.
   askpass exits 1, `BatchMode=yes`, no `SSH_AUTH_SOCK` in the env whitelist —
   so a passphrase key would be unusable; protection comes from the 0700 HOME
   + 0600 key + host trust boundary), `-C` comment, post-generation permission
-  verification, public-key printout with forge next steps. `ssh-keyscan` is
-  offered with a clear trust-on-first-use warning and a `ssh-keygen -lf`
-  fingerprint display.
+  verification, public-key printout with forge next steps. **SSH host keys
+  (known_hosts) are manual-first** *(amended 2026-12-26, pre-push)*: the
+  interactive wizard defaults to **No** on `ssh-keyscan` automation (explicit
+  Yes required, risk stated in the prompt), `--no-input` mode skips scanning
+  unless explicitly enabled via `--keyscan <host>` (repeatable), and
+  declining prints the manual procedure emphasizing **out-of-band fingerprint
+  verification** and the TOFU/MITM risk, linked from
+  `docs/configuration.md#manually-provisioning-ssh-known_hosts`. When
+  automation is explicitly accepted, a trust-on-first-use warning and a
+  `ssh-keygen -lf` fingerprint display are shown before anything is trusted.
 - **Idempotent, never clobbering:** existing config file, `.gitconfig`,
   `.ssh/`, keys, Host blocks, and known_hosts entries are detected and left
   untouched; only missing pieces are added.
@@ -78,9 +85,13 @@ config schema or capturing secrets.
 
 - Locked by `internal/provision` tests (scripted-stdin wizard runs,
   idempotency, no-clobber, fake ssh-keygen/ssh-keyscan argv assertions via
-  `internal/provision/fakessh`, permission checks POSIX-gated) and the
+  `internal/provision/fakessh`, permission checks POSIX-gated, known_hosts
+  default-No / explicit-Yes / no-input opt-in behavior) and the
   `cmd/git-broker-mcp` hint tests.
 - README *Getting started* step 1 is one command; manual provisioning moves
   to an appendix.
 - Reopened by a superseding ADR — e.g. if operators ask for secret capture
   (x/term no-echo input) or ssh-agent passthrough.
+- *(Amendment note, 2026-12-26, pre-push: the known_hosts manual-first
+  defaults above were amended in place per the maintainer's ruling that
+  unpushed ADRs may still be amended; see docs/adr/README.md.)*

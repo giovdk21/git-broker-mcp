@@ -69,3 +69,44 @@ are parsed, local paths are not; unparseable origins fall back to a
 path-derived ID with forge `none`. Duplicate repo IDs across scan roots are
 deduplicated (first root wins, warning logged), and the ACL is keyed by repo
 ID — so an ID is unique per broker.
+
+## Manually provisioning SSH known_hosts
+
+The broker HOME's `.ssh/known_hosts` is what lets SSH remotes authenticate
+the forge host. Without an entry, every SSH remote **fails closed** under
+`BatchMode=yes` (the executor's `GIT_SSH_COMMAND`). `git-broker-mcp init`
+treats host-key provisioning as **manual-first**:
+
+- Interactive mode asks per host and **defaults to No** on `ssh-keyscan`
+  automation — an explicit Yes is required.
+- `--no-input` mode skips scanning entirely unless explicitly enabled with
+  `--keyscan <host>` (repeatable).
+- Declining prints the procedure below.
+
+The manual procedure (also printed by the wizard when automation is
+declined):
+
+1. **Get the host-key fingerprint out of band** — from the forge's
+   published fingerprints page or documentation (GitHub publishes its
+   SSH key fingerprints in its docs; GitLab likewise), over a channel you
+   already trust. Never trust a fingerprint fetched over the same network
+   path you are about to trust.
+2. **Add the host key** to `<broker-home>/.ssh/known_hosts` (created mode
+   `0600`):
+   ```sh
+   ssh-keyscan <host> >> <broker-home>/.ssh/known_hosts
+   ```
+   or copy a verified entry from another machine you trust.
+3. **Verify before first use**:
+   ```sh
+   ssh-keygen -lf <broker-home>/.ssh/known_hosts
+   ```
+   and compare the SHA256 fingerprint with the out-of-band value from
+   step 1. Only then let the broker use the remote.
+
+**Why manual-first:** `ssh-keyscan` alone is trust-on-first-use (TOFU) —
+the scanned key is accepted without verification, so a man-in-the-middle
+on first contact becomes trusted permanently. The fingerprint comparison
+against an out-of-band value is what defeats that. When automation is
+explicitly accepted, the wizard still prints the TOFU warning and the
+`ssh-keygen -lf` fingerprint for you to compare.

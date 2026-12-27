@@ -199,9 +199,42 @@ func TestSSHHostBlockIdempotent(t *testing.T) {
 	}
 }
 
-// TestSSHKeyscanFlow checks the guided known_hosts step: ssh-keyscan argv,
-// fingerprint display via ssh-keygen -lf, TOFU warning, and the appended
-// known_hosts entry (0600).
+// TestSSHKeyscanDefaultNo locks the manual-first default: an empty answer
+// at the keyscan prompt (default No) declines automation, prints the full
+// manual procedure with out-of-band verification emphasis and the docs
+// link, and runs no scan.
+func TestSSHKeyscanDefaultNo(t *testing.T) {
+	// name, email, hosts, forge(default), ssh=yes, keygen=yes, keyscan=EMPTY
+	// (accepts the default No), https=no
+	opts, out := newSSHTestOptions(t, "\n\ngithub.com\n\ny\ny\n\nn\n")
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	home := opts.HomeDir
+	if calls := callsFor(t, home, "ssh-keyscan"); len(calls) != 0 {
+		t.Errorf("default No must not scan: %+v", calls)
+	}
+	if exists(filepath.Join(home, ".ssh", "known_hosts")) {
+		t.Error("known_hosts must not be created when keyscan is declined")
+	}
+	outStr := out.String()
+	for _, want := range []string{
+		"via ssh-keyscan (network; trust-on-first-use", // risk stated in the prompt
+		"[y/N]",             // default No visible in the prompt
+		"OUT OF BAND",       // manual procedure emphasizes out-of-band verification
+		"man-in-the-middle", // TOFU/MITM risk stated
+		"ssh-keygen -lf",    // verification command
+		"docs/configuration.md#manually-provisioning-ssh-known_hosts", // docs link
+	} {
+		if !strings.Contains(outStr, want) {
+			t.Errorf("output missing %q:\n%s", want, outStr)
+		}
+	}
+}
+
+// TestSSHKeyscanFlow checks the guided known_hosts step (explicit Yes):
+// ssh-keyscan argv, fingerprint display via ssh-keygen -lf, TOFU warning,
+// and the appended known_hosts entry (0600).
 func TestSSHKeyscanFlow(t *testing.T) {
 	// name, email, hosts, forge(default), ssh=yes, keygen=yes, keyscan=yes, https=no
 	opts, out := newSSHTestOptions(t, "\n\ngithub.com\n\ny\ny\ny\nn\n")
@@ -307,6 +340,71 @@ func TestSSHManualPath(t *testing.T) {
 	}
 	if exists(filepath.Join(opts.HomeDir, ".ssh", "config")) {
 		t.Error(".ssh/config must not be created on the manual path")
+	}
+}
+
+// TestNoInputSkipsKeyscanByDefault locks the --no-input default: no host
+// loop, no scan, manual known_hosts instructions with the docs link.
+// Needs no git (no executor is constructed on this path).
+func TestNoInputSkipsKeyscanByDefault(t *testing.T) {
+	opts, out := newTestOptions(t, "")
+	opts.NoInput = true
+	fakebin := filepath.Join(t.TempDir(), "fakebin")
+	keygen, keyscan := fakessh.Install(t, fakebin)
+	opts.SSHKeygenPath = keygen
+	opts.SSHKeyscanPath = keyscan
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if calls := fakessh.ReadCalls(t, opts.HomeDir); len(calls) != 0 {
+		t.Errorf("--no-input must not scan without explicit opt-in: %+v", calls)
+	}
+	if exists(filepath.Join(opts.HomeDir, ".ssh", "known_hosts")) {
+		t.Error("known_hosts must not be created by default in --no-input mode")
+	}
+	outStr := out.String()
+	for _, want := range []string{
+		"docs/configuration.md#manually-provisioning-ssh-known_hosts",
+		"trust-on-first-use",
+		"--keyscan <host>", // opt-in mentioned
+	} {
+		if !strings.Contains(outStr, want) {
+			t.Errorf("output missing %q:\n%s", want, outStr)
+		}
+	}
+}
+
+// TestNoInputKeyscanOptIn checks the explicit opt-in: --no-input with
+// --keyscan hosts scans exactly those hosts (warning + fingerprint
+// displayed), skips invalid hostnames, and still prints manual instructions.
+func TestNoInputKeyscanOptIn(t *testing.T) {
+	opts, out := newSSHTestOptions(t, "")
+	opts.NoInput = true
+	opts.KeyscanHosts = []string{"github.com", "bad host"}
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	home := opts.HomeDir
+	scan := callsFor(t, home, "ssh-keyscan")
+	if len(scan) != 1 || len(scan[0].Argv) != 1 || scan[0].Argv[0] != "github.com" {
+		t.Errorf("ssh-keyscan calls = %+v, want one call for github.com only", scan)
+	}
+	khPath := filepath.Join(home, ".ssh", "known_hosts")
+	b, err := os.ReadFile(khPath)
+	if err != nil || !strings.Contains(string(b), "github.com ssh-ed25519") {
+		t.Errorf("known_hosts missing the scanned entry: %q err=%v", b, err)
+	}
+	outStr := out.String()
+	for _, want := range []string{
+		"explicitly enabled for github.com via --keyscan",
+		"skipping --keyscan \"bad host\"", // invalid hostname skipped, not fatal
+		"trust-on-first-use",              // warning printed before scanning
+		"fingerprint:",                    // fingerprint displayed
+		"docs/configuration.md#manually-provisioning-ssh-known_hosts",
+	} {
+		if !strings.Contains(outStr, want) {
+			t.Errorf("output missing %q:\n%s", want, outStr)
+		}
 	}
 }
 

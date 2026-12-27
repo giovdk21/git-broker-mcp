@@ -14,7 +14,9 @@ Conventions:
 - Accepted ADRs are **immutable**: a changed decision is a new ADR that
   supersedes the old one. The only edit ever made to an accepted ADR is
   flipping its status line to `superseded by NNNN` — that line is the
-  supersession banner.
+  supersession banner. *(Clarified 2026-12-26: an accepted ADR that has not
+  been pushed yet may still be amended in place; once pushed, it is
+  immutable.)*
 - Template: [`template.md`](template.md).
 
 ## Index
