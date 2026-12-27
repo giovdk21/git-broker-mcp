@@ -9,9 +9,30 @@ considered and rejected to keep the broker simple and leave certificate
 handling to standard tooling (see [ADR 0013](adr/0013-tls-termination-at-reverse-proxy.md)).
 
 This guide assumes the broker listens on `127.0.0.1:8765` (the config-editor
-default for `server.listen`) and the proxy runs on the same host, exposing
-`https://broker.example.lan`. Adjust names, addresses, and the endpoint path
-(`server.endpoint`, default `/mcp`) to your setup.
+default for `server.listen`) and the proxy runs on the same host. Adjust
+names, addresses, and the endpoint path (`server.endpoint`, default `/mcp`)
+to your setup.
+
+## Choosing a public origin: IP + port vs hostname
+
+The proxy exposes one public origin that clients connect to. Two styles are
+supported; the canonical example below uses **IP + port**, and the hostname
+style is a one-line variation of it:
+
+| | **IP + port** (`https://192.168.1.10:8443`) — used in this guide | **Hostname** (`https://broker.example.lan`) |
+|---|---|---|
+| **DNS required** | No — clients use the IP directly | Yes — a LAN DNS record, or an `/etc/hosts` entry on **every** client |
+| **Port** | Non-standard (e.g. `8443`); must be opened in the firewall | Standard `443` (no port in the URL) |
+| **Certificate** | `tls internal` issues an IP-SAN cert from Caddy's local CA | `tls internal` issues a hostname cert from Caddy's local CA |
+| **Survives IP changes** | No — if the host's IP changes (DHCP), the Caddyfile, `public_url`, and every client must be updated | Yes (the DNS record is updated once) |
+| **Best for** | Pure-IP LANs with no DNS infrastructure; quickest to set up | LANs with existing DNS (or a handful of clients where a hosts entry is acceptable) |
+
+**Which to pick:** no DNS infrastructure? Use IP + port — clients need no
+hosts entries. Already run LAN DNS (or can add one record)? Prefer the
+hostname style — it survives host IP changes and keeps URLs clean; swap the
+site address as noted under the Caddyfile. Both styles require **each client
+to trust Caddy's internal CA** (or your own certificates); see
+[Certificate trust](#certificate-trust).
 
 ## The two settings that matter most
 
@@ -21,8 +42,20 @@ at the derived default (`http://127.0.0.1:8765` from `server.listen`), the
 client harness bypasses the proxy — and TLS — entirely, and the capability
 URL (the *sole* credential on `/dp/*`) travels in plain HTTP. Set it to the
 public https origin in `config.json` (editable in the config editor's
-Advanced section):
+Advanced section). It must match **exactly** the origin the proxy exposes —
+scheme, host, and port:
 
+IP + port style (matches the canonical Caddyfile below):
+```json
+"server": {
+  "listen": "127.0.0.1:8765",
+  "endpoint": "/mcp",
+  "public_url": "https://192.168.1.10:8443",
+  "allowed_origins": ["https://192.168.1.10:8443"]
+}
+```
+
+Hostname style (LAN DNS — swap the Caddyfile site address too):
 ```json
 "server": {
   "listen": "127.0.0.1:8765",
@@ -37,7 +70,7 @@ a bearer credential: anyone who reads it from a log can use it (within its
 TTL, once). Default proxy access logs — Caddy included — record the full
 request URI, which would leak live capability tokens. The broker's own audit
 log already records capability **prefixes only**; the proxy must not undo
-that. Both example configs below skip `/dp/` in the access log. If your proxy
+that. The example configs below skip `/dp/` in the access log. If your proxy
 cannot skip paths, suppress its access log for the broker site entirely (the
 broker audit log is the authoritative record) and keep any access log file
 mode `0600`.
@@ -45,8 +78,10 @@ mode `0600`.
 Two further interactions to know about:
 
 - **`server.allowed_origins` sees the public origin.** Browser clients
-  connecting through the proxy present `Origin: https://broker.example.lan`,
-  so that is the origin to allowlist (above). Non-browser clients send no
+  connecting through the proxy present `Origin: https://192.168.1.10:8443`
+  (or `Origin: https://broker.example.lan` in the hostname style), so that
+  is the origin to allowlist (above). It must match `server.public_url`
+  exactly — same scheme, host, and port. Non-browser clients send no
   `Origin` header and pass validation regardless.
 - **The data-plane rate limit is per client IP.** The limiter keys on the
   connection's remote address: 120 requests per sliding 60 s window across
@@ -57,7 +92,27 @@ Two further interactions to know about:
   client-supplied values) is an open question, deliberately not resolved in
   broker code.
 
-## Caddy (primary example)
+## Certificate trust
+
+With `tls internal`, Caddy acts as its own certificate authority. Every
+client that connects must **trust Caddy's root CA certificate**, or TLS
+validation will fail. This applies equally to the IP + port and hostname
+styles — the only difference is whether the cert carries an IP SAN or a DNS
+SAN.
+
+- Caddy's root cert lives in its data directory (typically
+  `~/.local/share/caddy/pki/authorities/local/root.crt` on Linux,
+  `%APPDATA%\Caddy\pki\authorities\local\root.crt` on Windows). Export it
+  and install it into each client's trust store.
+- **Alternative:** use your own certificates with
+  `tls /path/to/cert.pem /path/to/key.pem` — then clients trust your CA (or
+  the cert is publicly rooted if you use a real domain with ACME).
+- **Alternative:** a real domain with public ACME (drop the `tls internal`
+  line entirely) — Caddy obtains and renews a publicly-trusted cert
+  automatically. This requires the host to be reachable from the internet
+  for the ACME challenge, which most LAN setups are not.
+
+## Caddy (canonical template)
 
 <!-- canonical-caddyfile: any future Caddyfile generation (e.g. from
      `git-broker-mcp init`) must render the template below — single source
@@ -65,11 +120,25 @@ Two further interactions to know about:
 ```caddyfile
 # Canonical git-broker-mcp reverse-proxy template — docs/reverse-proxy.md.
 # Requires Caddy >= 2.8 for `log_skip` (named `skip_log` before 2.8).
+#
+# Site address: replace 192.168.1.10 with your host's LAN IP (and 8443 with
+# your chosen port). Have LAN DNS? Use your hostname instead, e.g.
+# `broker.example.lan` (standard port 443 — drop the port), and set
+# server.public_url / server.allowed_origins to match.
+#
+# Optional global options block — uncomment to stop Caddy from also binding
+# port 80 for HTTP->HTTPS redirects (not needed when clients always use
+# https:// directly):
+#
+# {
+#	auto_https disable_redirects
+# }
 
-broker.example.lan {
-	# Local-CA certificate for a LAN hostname; clients must trust Caddy's
-	# root cert. Alternatives: a real domain with public ACME (drop this
-	# line), or `tls /path/to/cert.pem /path/to/key.pem` with your own certs.
+https://192.168.1.10:8443 {
+	# Local-CA certificate with an IP SAN for the address above; clients
+	# must trust Caddy's root cert (see "Certificate trust"). Alternatives:
+	# a real domain with public ACME (drop this line), or
+	# `tls /path/to/cert.pem /path/to/key.pem` with your own certs.
 	tls internal
 
 	# Load-bearing: capability URLs under /dp/ are sole credentials and
@@ -102,6 +171,20 @@ broker.example.lan {
 
 Notes:
 
+- **Hostname variant:** replace the site address with `broker.example.lan`
+  (standard port 443, no port in the URL) or `broker.example.lan:8443`
+  (non-standard port — the port must then also appear in `server.public_url`
+  and `server.allowed_origins`). Everything else in the template is
+  unchanged; `tls internal` then issues a hostname cert instead of an
+  IP-SAN cert.
+- **The site address binds Caddy to that specific IP.** To listen on all
+  interfaces instead, use `:8443` as the site address — but then Caddy
+  cannot know which IP to put in the certificate, so the explicit-IP form
+  is recommended.
+- **IP changes are manual in the IP + port style.** If the host's LAN IP
+  changes (DHCP renewal, network change), update the site address,
+  `server.public_url`, `server.allowed_origins`, and every client — or use
+  the hostname variant, which absorbs IP changes with a single DNS update.
 - Only `/mcp*` and `/dp/*` are proxied; everything else gets Caddy's 404.
   The broker dispatches those two prefixes internally.
 - `flush_interval -1` flushes every write immediately — required for the
@@ -131,8 +214,9 @@ map $uri $broker_loggable {
 }
 
 server {
-    listen 443 ssl;
-    server_name broker.example.lan;
+    listen 8443 ssl;
+    server_name 192.168.1.10;   # your host's LAN IP
+    # Hostname variant: `listen 443 ssl;` + `server_name broker.example.lan;`
     # ssl_certificate     /path/to/cert.pem;
     # ssl_certificate_key /path/to/key.pem;
 
@@ -161,25 +245,64 @@ server {
 }
 ```
 
-The nginx-specific gotchas are `client_max_body_size` (default 1 MB rejects
-legitimate uploads), `proxy_read_timeout` (default 60 s kills long streams),
-and `proxy_request_buffering` (default on: request bodies are spooled to disk
+Shown in the IP + port style to match the Caddy template; for a hostname use
+`listen 443 ssl;` and `server_name broker.example.lan;` (`server_name _;`
+catches all if you prefer). The nginx-specific gotchas are
+`client_max_body_size` (default 1 MB rejects legitimate uploads),
+`proxy_read_timeout` (default 60 s kills long streams), and
+`proxy_request_buffering` (default on: request bodies are spooled to disk
 before being forwarded).
+
+## The config editor does not go through the proxy
+
+The one-shot config editor (`git-broker-mcp config`) binds `127.0.0.1` on an
+**ephemeral port** with a random unguessable URL path token, auto-opens a
+browser on the same host, and exits after save. It is a localhost-only
+operator tool — it is **not** reachable through the reverse proxy and never
+needs firewall or Caddy changes. This is a deliberate security boundary
+(ADR 0011): the editor handles token secrets, and keeping it on an ephemeral
+loopback port with a random path token minimizes its exposure.
+
+A considered and rejected alternative was having the config editor bind the
+**same port** as the broker (`server.listen`) so that "firewall and Caddy
+rules wouldn't need changing when switching modes." Rejected because:
+
+1. **The config editor never traverses the proxy.** It serves
+   `http://127.0.0.1:<ephemeral>/<token>/` to a browser on the same machine.
+   Firewall rules and Caddy configuration govern external client access to
+   the MCP endpoint; they have zero interaction with the config editor.
+   There is nothing to save by sharing a port.
+2. **Port conflict.** If `serve` is already running on `127.0.0.1:8765`, the
+   editor cannot bind the same address — the OS refuses. Detecting a running
+   broker to "refuse to start" would require fragile PID-file or port-probing
+   logic.
+3. **Security regression.** If `server.listen` is a LAN-reachable address
+   (e.g. `0.0.0.0:8765`), binding the admin editor to the same address would
+   expose the secret-handling admin UI on the LAN. The ephemeral loopback
+   binding is a deliberate boundary, not an accident.
+
+Need to reach the editor from another PC (headless host, no local browser)?
+Use an SSH local port-forward — see the README's *On a headless host?* note
+in *Getting started* step 2. The editor stays loopback-only; nothing in this
+guide changes.
 
 ## Verification checklist
 
-Run through the proxy, end to end, before handing the broker to an agent:
+Run through the proxy, end to end, before handing the broker to an agent.
+Substitute your chosen origin (`https://192.168.1.10:8443` or, for the
+hostname style, `https://broker.example.lan`) throughout:
 
 1. **`list_repos` over https.** Point an MCP client at
-   `https://broker.example.lan/mcp` with a token's bearer secret and call
+   `https://<your-origin>/mcp` with a token's bearer secret and call
    `list_repos`. Confirms TLS, bearer auth, and Origin validation (for
    browser-based clients) through the proxy.
 2. **An `apply_commits` upload loop.** Call `apply_commits` with patch
-   metadata, confirm the returned upload URLs are `https://broker.example.lan/dp/upload/…`
-   (i.e. minted from `server.public_url`, not the listen address), stream the
-   patch bytes with the reference harness (`docs/reference-harness.py` `put`),
-   and retry with the `requestState`. Confirms uploads stream through the
-   proxy without buffering or timeout failures.
+   metadata, confirm the returned upload URLs are
+   `https://<your-origin>/dp/upload/…` (i.e. minted from `server.public_url`,
+   not the listen address), stream the patch bytes with the reference
+   harness (`docs/reference-harness.py` `put`), and retry with the
+   `requestState`. Confirms uploads stream through the proxy without
+   buffering or timeout failures.
 3. **A `pull` download.** Call `pull` and download the returned URL
    (`…/dp/download/…`) — confirms download streaming.
 4. **A `clone_repo` archive download.** Download and extract the tree
@@ -200,3 +323,5 @@ disposable branch as its README section describes.
 - Multi-client rate-limit redesign (the shared-bucket behavior above is
   documented; `X-Forwarded-For` trust is an open question).
 - Changing the capability token format (256-bit random hex stays).
+- Sharing a port between the broker and the config editor (rejected; see
+  [The config editor does not go through the proxy](#the-config-editor-does-not-go-through-the-proxy)).

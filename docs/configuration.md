@@ -10,6 +10,11 @@ The editor manages every field **except** `forge_overrides` and
 `forge.gh_config_dir` / `forge.glab_config_dir`, which it preserves untouched
 from the existing file.
 
+On a headless host (no local browser), reach the editor through an SSH local
+port-forward — see the README's *On a headless host?* note in *Getting
+started* step 2 — or hand-edit the file: `serve` validates it at startup and
+lists every problem.
+
 Minimal example:
 
 ```json

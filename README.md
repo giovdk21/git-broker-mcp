@@ -118,6 +118,22 @@ defaults to a platform-native location in your user profile:
 See [Configuration](#configuration) below for the file format and
 [docs/configuration.md](docs/configuration.md) for the full field reference.
 
+**On a headless host?** (no display for a local browser — e.g. a VM) reach
+the editor through an SSH local port-forward instead:
+
+1. In your SSH session on the host, run `git-broker-mcp config --no-browser`
+   and note the printed URL (`http://127.0.0.1:<port>/<token>/`).
+2. From your workstation, run `ssh -L <port>:127.0.0.1:<port> <user>@<host>`
+   (the same port locally, so the printed URL works unchanged) and open that
+   URL in your local browser.
+
+The editor only ever listens on loopback — the SSH tunnel extends reach and
+inherits SSH's authentication. It exits after save, ~5 minutes idle, or
+Ctrl-C, so keep the session open while editing. The native folder picker
+needs a display on the host; on a headless host, type or paste the path into
+the editor's path input instead. Hand-editing `config.json` over SSH also
+works: `serve` validates the file at startup and lists every problem.
+
 ### 3. Run the broker: `git-broker-mcp serve`
 
 ```sh
@@ -168,6 +184,10 @@ When clients reach the broker at a different address than `server.listen`
 (NAT, reverse proxy, wildcard listen), set `server.public_url` (e.g.
 `"http://192.168.56.1:8765"`): the single-use upload/download capability URLs
 handed to clients are built from it.
+
+**Note:** the example above uses plain HTTP — fine on a trusted LAN. For
+anything beyond that, see [docs/reverse-proxy.md](docs/reverse-proxy.md) to
+terminate TLS at a reverse proxy.
 
 ### 5. Install the agent skill
 
