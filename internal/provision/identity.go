@@ -69,10 +69,22 @@ func (w *wizard) identityStep() error {
 
 // httpsOffer ensures the HTTPS credential structure for one host: the
 // [credential] helper stanza in .gitconfig (only when no helper is set —
-// an operator's existing helper is never overridden) and an empty 0600
-// .git-credentials file (created only when missing). The token itself is
-// deliberately NOT captured in the wizard (settled decision: manual); exact
-// instructions are printed.
+// an operator's existing helper is never overridden), a 0600
+// .git-credentials file (created only when missing), and one inert comment
+// line per host holding the credential-line template (appended only when no
+// line for that host exists yet — all hosts share the one file). The
+// template and the edit instructions are produced only when the helper is
+// `store` — the file's sole consumer; with any other helper the wizard says
+// so instead of pointing at a file that helper never reads. The token
+// itself is deliberately NOT captured in the wizard (settled decision:
+// manual).
+//
+// The template is a '#' comment on purpose: git's credential store skips
+// lines that do not parse as URLs, so the comment stays inert until the
+// operator replaces it with a real credential line, while a literal
+// placeholder credential line would be presented to the remote verbatim
+// (verified on git 2.56.1: `git credential fill` returns
+// `https://<user>:<token>@host` exactly as written).
 func (w *wizard) httpsOffer(host string) error {
 	yes, err := w.confirm("Set up HTTPS credential structure for "+host+"?", false)
 	if err != nil {
@@ -98,7 +110,7 @@ func (w *wizard) httpsOffer(host string) error {
 	} else {
 		w.printf("credential.helper is already set to %q — leaving it untouched\n", cur)
 	}
-	// Empty .git-credentials, created only when missing (never clobber).
+	// .git-credentials: create empty 0600 when missing (never clobber).
 	credPath := filepath.Join(gx.Home, ".git-credentials")
 	if !exists(credPath) {
 		if err := os.WriteFile(credPath, nil, 0o600); err != nil {
@@ -108,10 +120,63 @@ func (w *wizard) httpsOffer(host string) error {
 		if err := w.verifyPerms(credPath, 0o600); err != nil {
 			return err
 		}
-	} else {
-		w.printf("%s already exists — leaving it untouched\n", credPath)
 	}
-	w.printf("manual step: add https://<user>:<token>@%s lines to %s (keep it 0600),\n", host, credPath)
-	w.printf("  or configure a different credential helper. Tokens are never typed into init.\n")
+	if cur == "" || cur == "store" {
+		// Per-host template comment — idempotent, and what host #2+ was
+		// missing. Only meaningful when the helper is store: it is the one
+		// consumer of .git-credentials.
+		if err := w.ensureHostTemplate(credPath, host); err != nil {
+			return err
+		}
+		w.printf("edit %s: replace the %s comment line with your real credential line (keep 0600).\n", credPath, host)
+		w.printf("  warning: git presents any https:// line in this file literally — never leave\n")
+		w.printf("  placeholder credential lines in it. Tokens are never typed into init.\n")
+		w.printf("  verify: HOME=%s git ls-remote https://%s/<org>/<repo>.git\n", gx.Home, host)
+		w.printf("  (must list refs without prompting). Full guide: docs/provisioning.md\n")
+		return nil
+	}
+	// Any other helper never reads .git-credentials — say so instead of
+	// pointing the operator at a file their setup does not use.
+	w.printf("note: credential.helper is %q, which does not read %s — provision the\n", cur, credPath)
+	w.printf("  %s credential through that helper instead (tokens are never typed into init).\n", host)
+	w.printf("  verify: HOME=%s git ls-remote https://%s/<org>/<repo>.git (must list refs without prompting).\n", gx.Home, host)
 	return nil
+}
+
+// ensureHostTemplate appends the inert per-host template comment to
+// .git-credentials unless a line for that host already exists (a real
+// credential line or a previous template). Lines match on "@host" or
+// "://host" so one host's line never satisfies another's. The file's
+// existing line ending is preserved, and a missing trailing newline on the
+// last line is respected (the template never glues onto it).
+func (w *wizard) ensureHostTemplate(credPath, host string) error {
+	data, err := os.ReadFile(credPath)
+	if err != nil {
+		return fmt.Errorf("read .git-credentials: %w", err)
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.Contains(line, "@"+host) || strings.Contains(line, "://"+host) {
+			w.printf("%s already has a line for %s — leaving it untouched\n", credPath, host)
+			return nil
+		}
+	}
+	eol := "\n"
+	if strings.Contains(string(data), "\r\n") {
+		eol = "\r\n"
+	}
+	prefix := ""
+	if len(data) > 0 && !strings.HasSuffix(string(data), "\n") {
+		prefix = eol
+	}
+	tmpl := prefix + "# " + host + ": replace this line with https://<your-username>:<your-token>@" + host + eol
+	f, err := os.OpenFile(credPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("append %s template: %w", host, err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(tmpl); err != nil {
+		return fmt.Errorf("append %s template: %w", host, err)
+	}
+	w.printf("appended inert %s template comment to %s (git skips '#' lines until replaced)\n", host, credPath)
+	return w.verifyPerms(credPath, 0o600)
 }

@@ -343,7 +343,7 @@ func guessForge(host string) string {
 
 // hostsLoop asks which forge hosts the repos will use and walks each one.
 func (w *wizard) hostsLoop() error {
-	answer, err := w.prompt("Forge hosts your repos will use (comma-separated, empty to skip)", "")
+	answer, err := w.prompt("Forge hosts your repos use (hostnames from your remote URLs, comma-separated — e.g. github.com,gitlab.com; empty to skip)", "")
 	if err != nil {
 		return err
 	}
@@ -402,13 +402,21 @@ func (w *wizard) hostStep(host string) error {
 // pointer for operators exposing the broker beyond localhost.
 func (w *wizard) summary() {
 	w.printf("\nNext steps:\n")
-	w.printf("  1. Run `git-broker-mcp config` to create the config file (scan roots,\n")
+	w.printf("  1. Test the broker credentials and clone your repos into a folder you will\n")
+	w.printf("     use as a scan root (one folder, e.g. ~/repos, or per forge, e.g.\n")
+	w.printf("     ~/repos/github + ~/repos/gitlab) — the config editor scans existing\n")
+	w.printf("     clones; it does not clone. Verify: HOME=%s git ls-remote <remote-url>\n", w.st.HomeDir)
+	w.printf("     (must list refs without prompting). Clone methods (plain git CLI with\n")
+	w.printf("     HOME above, or gh/glab repo clone as yourself):\n")
+	w.printf("     docs/provisioning.md#cloning-repos-into-a-scan-root\n")
+	w.printf("  2. Run `git-broker-mcp config` to create the config file (scan roots,\n")
 	w.printf("     tokens, ACLs). The editor prefills host_identity from the broker\n")
 	w.printf("     HOME's .gitconfig written above.\n")
-	w.printf("  2. Run `git-broker-mcp serve` (or just `git-broker-mcp`).\n")
+	w.printf("  3. Run `git-broker-mcp serve` (or just `git-broker-mcp`).\n")
 	w.printf("Exposing the broker beyond localhost? Terminate TLS at a reverse proxy —\n")
 	w.printf("see docs/reverse-proxy.md (server.public_url must point at the proxy).\n")
-	w.printf("Manual provisioning remains documented in the README (Getting started).\n")
+	w.printf("Manual provisioning reference: docs/provisioning.md (linked from README\n")
+	w.printf("Getting started step 1).\n")
 }
 
 // printManualInstructions is the --no-input path's guidance: everything the
@@ -429,9 +437,15 @@ func (w *wizard) printManualInstructions() {
 	w.printf("     fingerprint out of band before first use (ssh-keyscan alone is trust-on-first-use).\n")
 	w.printf("     Automation is an explicit opt-in: --keyscan <host>. Without known_hosts every SSH\n")
 	w.printf("     remote fails closed under BatchMode=yes.\n")
-	w.printf("  3. HTTPS remotes: set credential.helper store and add\n")
-	w.printf("     https://<user>:<token>@<host> lines to %s (0600).\n", filepath.Join(home, ".git-credentials"))
+	w.printf("  3. HTTPS remotes: set credential.helper store and add one\n")
+	w.printf("     https://<user>:<token>@<host> line per host to %s (0600).\n", filepath.Join(home, ".git-credentials"))
+	w.printf("     Optional: '#' comment lines are skipped by git — safe as in-file templates.\n")
+	w.printf("     Never leave literal placeholder credential lines: git presents them as-is.\n")
+	w.printf("     Verify: HOME=%s git ls-remote https://<host>/<org>/<repo>.git (no prompt).\n", home)
 	w.printf("  4. Forge CLIs: gh/glab auth is inherited from the host user's CLI config.\n")
+	w.printf("  5. Clone your repos into a scan-root folder (plain git CLI with HOME above,\n")
+	w.printf("     or gh/glab repo clone as yourself) — the config editor scans existing\n")
+	w.printf("     clones; it does not clone. See docs/provisioning.md.\n")
 	w.printf("\nThen run `git-broker-mcp config`.\n")
 }
 

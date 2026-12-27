@@ -301,8 +301,8 @@ func TestWizardNeverClobbers(t *testing.T) {
 }
 
 // TestWizardHTTPS checks the HTTPS offer: credential.helper=store is set
-// when unset, an empty 0600 .git-credentials is created, and manual
-// instructions are printed.
+// when unset, a 0600 .git-credentials is created carrying the inert per-host
+// template comment, and the edit/verify guidance is printed.
 func TestWizardHTTPS(t *testing.T) {
 	requireGit(t)
 	// name, email, hosts, forge type (default), ssh=no, https=yes
@@ -323,16 +323,103 @@ func TestWizardHTTPS(t *testing.T) {
 	if err != nil {
 		t.Fatalf(".git-credentials: %v", err)
 	}
-	if fi.Size() != 0 {
-		t.Errorf(".git-credentials should be empty, size=%d", fi.Size())
+	if fi.Size() == 0 {
+		t.Errorf(".git-credentials should carry the per-host template comment")
 	}
 	if runtime.GOOS != "windows" {
 		if err := gitx.CheckPerms(credPath); err != nil {
 			t.Errorf(".git-credentials perms: %v", err)
 		}
 	}
-	if !strings.Contains(out.String(), "manual step") {
-		t.Errorf("output missing manual token instructions:\n%s", out.String())
+	b, err := os.ReadFile(credPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "# github.com: replace this line with https://<your-username>:<your-token>@github.com"
+	if !strings.Contains(string(b), want) {
+		t.Errorf(".git-credentials missing the github.com template comment:\n%s", b)
+	}
+	if !strings.Contains(out.String(), "appended inert github.com template comment") {
+		t.Errorf("output missing template notice:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "verify: HOME=") {
+		t.Errorf("output missing verify command:\n%s", out.String())
+	}
+}
+
+// TestWizardHTTPSTemplatePerHost checks every host gets its own inert
+// template comment in the shared .git-credentials (host #2+ used to get
+// nothing), and that re-runs never duplicate or modify them.
+func TestWizardHTTPSTemplatePerHost(t *testing.T) {
+	requireGit(t)
+	// name, email, hosts, then per host: forge type (default), ssh=no, https=yes
+	script := "\n\ngithub.com,gitlab.com\n\nn\ny\n\nn\ny\n"
+	opts, _ := newTestOptions(t, script)
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	credPath := filepath.Join(opts.HomeDir, ".git-credentials")
+	read := func() string {
+		b, err := os.ReadFile(credPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	content := read()
+	for _, host := range []string{"github.com", "gitlab.com"} {
+		if got := strings.Count(content, "# "+host+": replace this line"); got != 1 {
+			t.Errorf("template count for %s = %d, want 1:\n%s", host, got, content)
+		}
+	}
+	// Re-run against the same HOME: idempotent, nothing modified.
+	opts2, out2 := newTestOptions(t, script)
+	opts2.HomeDir = opts.HomeDir
+	opts2.ConfigPath = opts.ConfigPath
+	if err := Run(context.Background(), opts2); err != nil {
+		t.Fatalf("re-run: %v", err)
+	}
+	if content2 := read(); content2 != content {
+		t.Errorf("re-run modified .git-credentials:\nbefore:\n%s\nafter:\n%s", content, content2)
+	}
+	if !strings.Contains(out2.String(), "already has a line for github.com") {
+		t.Errorf("re-run output should note existing lines:\n%s", out2.String())
+	}
+}
+
+// TestWizardHTTPSKeepsRealCredentialLine checks an operator's real credential
+// line for a host satisfies the template check (no comment appended for that
+// host, line untouched), while other hosts still get their template.
+func TestWizardHTTPSKeepsRealCredentialLine(t *testing.T) {
+	requireGit(t)
+	opts, out := newTestOptions(t, "\n\ngithub.com,gitlab.com\n\nn\ny\n\nn\ny\n")
+	if err := os.MkdirAll(opts.HomeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	real := "https://alice:secret-token@github.com\n"
+	credPath := filepath.Join(opts.HomeDir, ".git-credentials")
+	if err := os.WriteFile(credPath, []byte(real), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(context.Background(), opts); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	b, err := os.ReadFile(credPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(b)
+	if !strings.HasPrefix(content, real) {
+		t.Errorf("real credential line was modified:\n%s", content)
+	}
+	if strings.Contains(content, "# github.com:") {
+		t.Errorf("template appended despite existing real line:\n%s", content)
+	}
+	if !strings.Contains(content, "# gitlab.com: replace this line") {
+		t.Errorf("gitlab.com template missing:\n%s", content)
+	}
+	if !strings.Contains(out.String(), "already has a line for github.com") {
+		t.Errorf("output should note the existing github.com line:\n%s", out.String())
 	}
 }
 
@@ -361,6 +448,22 @@ func TestWizardHTTPSKeepsExistingHelper(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "leaving it untouched") {
 		t.Errorf("output should note the existing helper:\n%s", out.String())
+	}
+	// A non-store helper never reads .git-credentials: no template comment
+	// may be appended, and the output must not point the operator at the
+	// file their setup does not use.
+	b, err := os.ReadFile(filepath.Join(opts.HomeDir, ".git-credentials"))
+	if err != nil {
+		t.Fatalf(".git-credentials: %v", err)
+	}
+	if strings.Contains(string(b), "# github.com:") {
+		t.Errorf("template appended despite non-store helper:\n%s", b)
+	}
+	if strings.Contains(out.String(), "replace the github.com comment line") {
+		t.Errorf("output points at .git-credentials despite non-store helper:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "does not read") {
+		t.Errorf("output should explain the helper does not read .git-credentials:\n%s", out.String())
 	}
 }
 
