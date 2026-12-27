@@ -70,7 +70,7 @@ func bootstrapImport(d *Deps, tokenID string) mcp.ToolHandlerFor[BootstrapImport
 		}
 
 		if in.RequestState != "" {
-			// Retry phase: verify the upload, extract under the caps,
+			// Retry step: verify the upload, extract under the caps,
 			// then apply. The stored pending request is authoritative.
 			pend, artifactPath, err := d.DataPlane.CompleteUploadArtifact(tokenID, repo.ID, in.RequestState)
 			if err != nil {
@@ -97,7 +97,7 @@ func bootstrapImport(d *Deps, tokenID string) mcp.ToolHandlerFor[BootstrapImport
 			return d.finishArchiveImport(ctx, repo, tokenID, pend.Branch, message, pend.AllowNonempty, destDir, files, out)
 		}
 
-		// Metadata phase: validate the declared metadata, then hand out
+		// Metadata step: validate the declared metadata, then hand out
 		// the single-use upload URL. No archive bytes have arrived yet.
 		if err := d.checkBranchName(ctx, repo, in.Branch); err != nil {
 			return nil, out, err
@@ -136,7 +136,7 @@ func bootstrapImport(d *Deps, tokenID string) mcp.ToolHandlerFor[BootstrapImport
 	}
 }
 
-// finishArchiveImport runs the locked apply phase: branch validation,
+// finishArchiveImport runs the locked apply step: branch validation,
 // clean-tree requirement, then the archive bootstrap itself.
 func (d *Deps) finishArchiveImport(ctx context.Context, repo repos.Repo, tokenID, branch, message string, allowNonempty bool, extractDir string, files []string, out BootstrapImportOutput) (*mcp.CallToolResult, BootstrapImportOutput, error) {
 	defer d.lock(repo.ID)()
@@ -260,13 +260,11 @@ func (d *Deps) runArchiveBootstrap(ctx context.Context, repo repos.Repo, tokenID
 		return out, err
 	}
 	// The executor environment carries no GIT_AUTHOR_DATE /
-	// GIT_COMMITTER_DATE, so git stamps fresh timestamps; -c pins the
-	// host identity and disables signing. Hooks are disarmed.
-	commitArgs := []string{
-		"-c", "user.name=" + d.AuthorName,
-		"-c", "user.email=" + d.AuthorEmail,
-		"-c", "commit.gpgsign=false",
-	}
+	// GIT_COMMITTER_DATE, so git stamps fresh timestamps. Identity: repo-
+	// local fields win, unset fields are pinned to the configured host
+	// identity (identityArgs). Signing is disabled and hooks are disarmed.
+	idArgs := d.identityArgs(ctx, repo)
+	commitArgs := append(append([]string{}, idArgs...), "-c", "commit.gpgsign=false")
 	commitArgs = append(commitArgs, d.disarmArgs("commit", "-q", "-m", message)...)
 	if _, err := d.git(ctx, repo, commitArgs...); err != nil {
 		return out, err

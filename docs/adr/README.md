@@ -37,3 +37,4 @@ Conventions:
 | [0012](0012-test-ci-strategy.md) | Test & CI strategy: fully offline, full suite on every push | accepted |
 | [0013](0013-tls-termination-at-reverse-proxy.md) | TLS termination at a reverse proxy, not broker-native TLS | accepted |
 | [0014](0014-init-wizard-provisioning.md) | `init` wizard: terminal provisioning of the broker HOME, standard tool files, no secret capture | accepted |
+| [0015](0015-repo-local-identity-and-unpushed-rewrite.md) | Repo-local commit identity with config fallback, and unpushed-only identity rewrite | accepted |

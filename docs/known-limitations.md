@@ -27,6 +27,16 @@ noted where they exist.
   A non-fast-forward push means the host branch moved on — recover via
   `fetch`/`pull`/`verify`, or the operator runs `git push --force` on the
   host directly, out of band and deliberate.
+- **Commit signing is not supported.** The broker pins `commit.gpgsign=false`
+  on every commit it creates (`apply_commits`, `bootstrap_import`) and holds
+  no signing key, so repos that *require* signed commits (GitHub "Require
+  signed commits" branch protection, GitLab "Reject unsigned commits" push
+  rule) reject broker pushes — outside the workflow this tool targets.
+  Related edge: `rewrite_unpushed_identity` preserves all commit headers
+  byte-for-byte, including `gpgsig`, so a rewritten commit that was signed
+  keeps a signature that no longer verifies — don't run the rewrite where
+  signature validity matters. Possible future exploration: a broker-held
+  signing key signing host-side commits (would need a superseding ADR).
 - **Repos without an origin remote are local-only.** A host clone with no
   `origin` is still discovered (the repo ID falls back to its relative path
   under the scan root) and fully usable for local operations — the read
@@ -35,7 +45,10 @@ noted where they exist.
   commits made directly on the host reach the client). `fetch` and `push`
   fail with a clear `no_remote` error, and forge tools are unsupported
   (forge `none`). Add an origin remote on the host to enable sync;
-  `list_repos` advertises `has_origin` so clients see this upfront.
+  `list_repos` advertises `has_origin` so clients see this upfront. Until
+  then `rewrite_unpushed_identity` remains usable: with no remote-tracking
+  refs the entire current-branch history counts as unpushed (plan-first,
+  backup ref, per-call cap) — the pre-first-push wrong-email fix.
 - **Downstream sync (host → client) is patch-based.** The broker computes the
   diff between host-old and host-new trees and hands out a download URL; the
   client applies it locally and re-verifies via tree hash. Native git-object

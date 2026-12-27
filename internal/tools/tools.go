@@ -218,7 +218,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "apply_commits",
-		Description: "Replay client commits onto the host clone. Two steps: (1) call with commit metadata only (message + patch name/size/sha256) — the broker answers upload_required with single-use upload URLs and a request_state; (2) stream each patch file to its URL with PUT, then retry with request_state set. Each patch is then hardened (no traversal, no .git internals, no escaping symlinks, size-capped: 128 MiB/patch and 256 MiB/call compressed, binary results capped at 100 MiB per file and 1 GiB per call — Git LFS is not supported), applied, and committed under the host identity with fresh timestamps. The host HEAD must equal base_sha exactly at retry time (optimistic concurrency); a mismatch is rejected with divergence info. All-or-nothing: any failure rolls back to base_sha. Empty base_sha bootstraps an empty repo/branch (non-empty repos refused unless allow_nonempty, which snapshots refs to backup refs first). Requires the read+commit tier.",
+		Description: "Replay client commits onto the host clone. Two steps: (1) call with commit metadata only (message + patch name/size/sha256) — the broker answers upload_required with single-use upload URLs and a request_state; (2) stream each patch file to its URL with PUT, then retry with request_state set. Each patch is then hardened (no traversal, no .git internals, no escaping symlinks, size-capped: 128 MiB/patch and 256 MiB/call compressed, binary results capped at 100 MiB per file and 1 GiB per call — Git LFS is not supported), applied, and committed under the repo's author identity (repo-local user.name/user.email when set — e.g. via set_repo_identity — else the config host_identity fallback) with fresh timestamps. The host HEAD must equal base_sha exactly at retry time (optimistic concurrency); a mismatch is rejected with divergence info. All-or-nothing: any failure rolls back to base_sha. Empty base_sha bootstraps an empty repo/branch (non-empty repos refused unless allow_nonempty, which snapshots refs to backup refs first). Requires the read+commit tier.",
 	}, withGuard(d, tokenID, "apply_commits", acl.TierCommit,
 		func(in ApplyCommitsInput) string { return in.Repo },
 		func(in ApplyCommitsInput) map[string]any {
@@ -249,7 +249,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "bootstrap_import",
-		Description: "Bootstrap a host repo from ONE uploaded tar.gz archive plus a commit message — the initial-import path for trees too large for apply_commits patches (which cap at 128 MiB/patch, 256 MiB/call compressed, with binary results capped at 100 MiB per file). Two steps like apply_commits: (1) call with metadata only (branch, message, archive name/size/sha256) — the broker answers upload_required with a single-use upload URL and a request_state; (2) stream the archive to the URL with PUT, then retry with request_state set. The archive is hardened on extraction (repo-relative paths only, no traversal, no .git internals, mode whitelist 100644/100755/120000, symlink targets must stay inside the tree) under the configured archive.* size caps, then committed as a single squashed commit under the host identity with fresh timestamps. Non-empty repos are refused unless allow_nonempty is set (existing refs are snapshotted to backup refs first, audited; any failure rolls back). Verify afterwards with a single tree-hash comparison against tree_sha. Requires the read+commit tier.",
+		Description: "Bootstrap a host repo from ONE uploaded tar.gz archive plus a commit message — the initial-import path for trees too large for apply_commits patches (which cap at 128 MiB/patch, 256 MiB/call compressed, with binary results capped at 100 MiB per file). Two steps like apply_commits: (1) call with metadata only (branch, message, archive name/size/sha256) — the broker answers upload_required with a single-use upload URL and a request_state; (2) stream the archive to the URL with PUT, then retry with request_state set. The archive is hardened on extraction (repo-relative paths only, no traversal, no .git internals, mode whitelist 100644/100755/120000, symlink targets must stay inside the tree) under the configured archive.* size caps, then committed as a single squashed commit under the repo's author identity (repo-local user.name/user.email when set, else the config host_identity fallback) with fresh timestamps. Non-empty repos are refused unless allow_nonempty is set (existing refs are snapshotted to backup refs first, audited; any failure rolls back). Verify afterwards with a single tree-hash comparison against tree_sha. Requires the read+commit tier.",
 	}, withGuard(d, tokenID, "bootstrap_import", acl.TierCommit,
 		func(in BootstrapImportInput) string { return in.Repo },
 		func(in BootstrapImportInput) map[string]any {
@@ -321,6 +321,26 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 			return map[string]any{"branch": in.Branch, "base_ref": in.BaseRef}
 		},
 		createBranchTool(d, tokenID)))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "set_repo_identity",
+		Description: "Set the repo-local git author identity (user.name/user.email) on the host clone. Repo-local identity wins over the config host_identity for commits created afterwards (fields the repo does not set still fall back to the config host_identity); existing commits keep their author. The AGENT must confirm the name and email with the user before calling (confirm=true). Requires the read+commit tier.",
+	}, withGuard(d, tokenID, "set_repo_identity", acl.TierCommit,
+		func(in SetRepoIdentityInput) string { return in.Repo },
+		func(in SetRepoIdentityInput) map[string]any {
+			return map[string]any{"name": in.Name, "email": in.Email}
+		},
+		setRepoIdentityTool(d, tokenID)))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "rewrite_unpushed_identity",
+		Description: "Rewrite the author/committer identity of UNPUBLISHED commits only — those reachable from HEAD but not on any remote-tracking ref — on the current branch, to the repo's current repo-local identity (set it first with set_repo_identity). Never touches published history and never pushes: there is no force-push anywhere in the broker, and if a commit turns out to be published already (stale remote-tracking refs), the next ordinary push fails non-fast-forward instead of overwriting the remote. confirm=false returns the plan only (show it to the user — affected_commits reports the total in scope, the commits list is capped at 50); confirm=true performs the rewrite. Trees, messages and dates are preserved byte-for-byte; commit shas change, a backup ref preserves the old tip, and clients should re-verify with verify/pull afterwards. Requires the read+commit tier.",
+	}, withGuard(d, tokenID, "rewrite_unpushed_identity", acl.TierCommit,
+		func(in RewriteUnpushedIdentityInput) string { return in.Repo },
+		func(in RewriteUnpushedIdentityInput) map[string]any {
+			return map[string]any{"confirm": in.Confirm}
+		},
+		rewriteUnpushedIdentityTool(d, tokenID)))
 
 	// ---- Merge tier: PR/MR lifecycle via the host's gh/glab ----
 

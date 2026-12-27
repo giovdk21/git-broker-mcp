@@ -258,6 +258,8 @@ func TestTierSplitReadTier(t *testing.T) {
 	}))
 	f.requireDenied(t, cs, "create_branch", tierArgs(map[string]any{"branch": "feature/x"}))
 	f.requireDenied(t, cs, "switch_branch", tierArgs(map[string]any{"branch": "main"}))
+	f.requireDenied(t, cs, "set_repo_identity", tierArgs(map[string]any{"name": "A U", "email": "a@example.com", "confirm": true}))
+	f.requireDenied(t, cs, "rewrite_unpushed_identity", tierArgs(map[string]any{"confirm": false}))
 
 	// Push-tier tools are denied.
 	f.requireDenied(t, cs, "push", tierArgs(map[string]any{"branch": "main"}))
@@ -300,6 +302,21 @@ func TestTierSplitCommitTier(t *testing.T) {
 			t.Fatalf("switch_branch as committer: want success, got error: %s", res.Content)
 		}
 	}
+
+	// set_repo_identity succeeds (real mutation on the host clone).
+	{
+		denied, res := f.callToolRaw(t, cs, "set_repo_identity", tierArgs(map[string]any{"name": "Tier Committer", "email": "committer@example.com", "confirm": true}))
+		if denied {
+			t.Fatalf("set_repo_identity as committer: want ACL pass, got authz_denied: %s", res.Content)
+		}
+		if res.IsError {
+			t.Fatalf("set_repo_identity as committer: want success, got error: %s", res.Content)
+		}
+	}
+
+	// rewrite_unpushed_identity plan mode passes the guard (no mutation;
+	// the fixture has no unpushed commits, so it returns an empty plan).
+	f.requireAllowed(t, cs, "rewrite_unpushed_identity", tierArgs(map[string]any{"confirm": false}))
 
 	// apply_commits passes the ACL guard. With base_sha = current HEAD and a
 	// well-formed (empty-tree) patch metadata list, step 1 returns
@@ -374,6 +391,8 @@ func TestTierSplitPushTier(t *testing.T) {
 	// Commit-tier and read-tier tools still work (hierarchy).
 	f.requireAllowed(t, cs, "status", tierArgs(nil))
 	f.requireAllowed(t, cs, "create_branch", tierArgs(map[string]any{"branch": "feature/pusher"}))
+	f.requireAllowed(t, cs, "set_repo_identity", tierArgs(map[string]any{"name": "P U", "email": "p@example.com", "confirm": true}))
+	f.requireAllowed(t, cs, "rewrite_unpushed_identity", tierArgs(map[string]any{"confirm": false}))
 	f.requireAllowed(t, cs, "pull", tierArgs(map[string]any{"branch": "main", "base_sha": f.baseSHA}))
 }
 
@@ -397,6 +416,8 @@ func TestTierSplitMergeTier(t *testing.T) {
 
 	// Commit-tier tools pass.
 	f.requireAllowed(t, cs, "create_branch", tierArgs(map[string]any{"branch": "feature/merger"}))
+	f.requireAllowed(t, cs, "set_repo_identity", tierArgs(map[string]any{"name": "M U", "email": "m@example.com", "confirm": true}))
+	f.requireAllowed(t, cs, "rewrite_unpushed_identity", tierArgs(map[string]any{"confirm": false}))
 
 	// Read-tier tools pass.
 	f.requireAllowed(t, cs, "status", tierArgs(nil))

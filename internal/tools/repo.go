@@ -181,6 +181,35 @@ func (d *Deps) disarmArgs(args ...string) []string {
 	return append(out, args...)
 }
 
+// localConfig reads one repo-local config value (git config --local --get).
+// git exits non-zero when the key is unset; callers treat any error as
+// "unset" (same pattern as the init wizard's optional config reads).
+func (d *Deps) localConfig(ctx context.Context, repo repos.Repo, key string) (string, error) {
+	r, err := d.git(ctx, repo, "config", "--local", "--get", key)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(r.Stdout), nil
+}
+
+// identityArgs returns the -c user.name / user.email pins for a commit in
+// repo. Resolution is per field and git-native: a field the repo sets
+// locally (e.g. via the set_repo_identity tool) wins and is left to git; a
+// field the repo does not set is pinned to the configured host identity
+// (the config host_identity fallback). Callers resolve once per mutating
+// operation, under the repo lock, so an identity change cannot interleave
+// with a commit batch.
+func (d *Deps) identityArgs(ctx context.Context, repo repos.Repo) []string {
+	var args []string
+	if name, err := d.localConfig(ctx, repo, "user.name"); err != nil || name == "" {
+		args = append(args, "-c", "user.name="+d.AuthorName)
+	}
+	if email, err := d.localConfig(ctx, repo, "user.email"); err != nil || email == "" {
+		args = append(args, "-c", "user.email="+d.AuthorEmail)
+	}
+	return args
+}
+
 // lock acquires the per-repo mutex; a nil Locker (incomplete Deps, e.g. old
 // fixtures) degrades to a no-op instead of panicking.
 func (d *Deps) lock(repoID string) func() {

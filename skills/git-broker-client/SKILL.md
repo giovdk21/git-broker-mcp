@@ -78,7 +78,14 @@ the link file:
   `verify`, `ci_status`, `list_prs`, `pr_comments`, `pr_status`, `pull`,
   `clone_repo`.
 - Commit tier (`read+commit`): `apply_commits`, `bootstrap_import`,
-  `switch_branch`, `create_branch` — mutate the host clone, never origin.
+  `switch_branch`, `create_branch`, `set_repo_identity`,
+  `rewrite_unpushed_identity` — mutate the host clone, never origin.
+  `set_repo_identity` sets the repo-local author identity (user.name/user.email),
+  which wins over the config host_identity for later commits: always confirm
+  the name and email with the user first and pass `confirm: true`.
+  `rewrite_unpushed_identity` re-identifies UNPUBLISHED commits only (never
+  published history, never a force-push): call it with `confirm: false` first,
+  show the user the plan, then again with `confirm: true`.
 - Push tier (`read+commit+push`): `push`, `add_pr_comment` — spend host
   credentials against origin/forge.
 - Merge tier (`read+commit+push+merge`): `create_pr` / `create_mr`,
@@ -124,6 +131,52 @@ Rules:
     it verifies digest and size before writing. For `pull`, then apply the
     patch locally (`git apply`), commit, and re-verify with `verify` (the
     tree hash must match `head_tree_sha`).
+
+### Troubleshooting: commit author identity (email privacy / attribution)
+
+The identity tools are forge-agnostic — they only touch local git config and
+local history, never the forge. How a wrong author email manifests differs
+per forge:
+
+**GitHub** — with "Block command line pushes that expose my email" enabled,
+`push` fails with `push declined due to email privacy restrictions`: the
+pushed commits carry an author email that is private on the user's account.
+Fix flow:
+
+1. Ask the user for the identity to use — typically their GitHub noreply
+   address (`ID+username@users.noreply.github.com`), which still attributes
+   commits to their account. Confirm it with them explicitly.
+2. Call `set_repo_identity` with that name/email and `confirm: true`. This
+   fixes all commits created **afterwards**.
+3. Commits created **before** still carry the old email and the push would
+   still be rejected. Call `rewrite_unpushed_identity` with `confirm: false`
+   first, show the user the plan (it lists the unpushed commits that would
+   change, capped at 50 — `affected_commits` reports the total in scope;
+   published commits are never touched), and only after their
+   confirmation call it again with `confirm: true`. Commit shas change
+   (trees, dates and messages are preserved; a backup ref keeps the old tip).
+4. Retry `push`, then re-verify sync state with `verify` / `pull` — your
+   `base_sha` bookkeeping is stale after a rewrite; tree hashes are the
+   source of truth.
+
+**GitLab** — there is no user-level push block (that is an open GitLab
+feature request, gitlab-org/gitlab#24579); the problem shows up as
+**unattributed commits** (author email matches no email on the account) or,
+on projects with push rules configured, a push rejection from those rules.
+The fix flow has the same shape:
+
+1. Ask the user for their GitLab private commit email
+   (`ID-username@users.noreply.gitlab.com` — profile settings → Commit email
+   → "Use a private email"); commits with it are still attributed to their
+   account. Confirm it with them explicitly.
+2. Call `set_repo_identity` with that name/email and `confirm: true`.
+3. Call `rewrite_unpushed_identity` plan-first (`confirm: false`), show the
+   user the plan, then `confirm: true` after their confirmation — same
+   unpushed-only, backup-ref semantics as above.
+4. Retry `push`, then re-verify with `verify` / `pull`.
+
+If the user declines the rewrite, say so and stop — never rewrite history
+without their explicit confirmation.
 
 ### Untrusted third-party content
 

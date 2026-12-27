@@ -367,8 +367,10 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 	if got := gitOutW(t, fresh, "rev-parse", "HEAD^{tree}"); got != clientTree {
 		t.Errorf("fresh clone tree = %s, want %s", got, clientTree)
 	}
-	if got := gitOutW(t, fresh, "log", "--format=%an", "-2"); !strings.Contains(got, "Test Broker") {
-		t.Errorf("fresh clone authors = %q, want host identity", got)
+	// The fixture sets a repo-local identity (Operator), which wins over
+	// the config host identity on broker-made commits.
+	if got := gitOutW(t, fresh, "log", "--format=%an", "-2"); !strings.Contains(got, "Operator") {
+		t.Errorf("fresh clone authors = %q, want repo-local identity Operator", got)
 	}
 
 	// pull: host advances, client syncs via the download URL.

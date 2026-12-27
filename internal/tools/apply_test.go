@@ -261,7 +261,7 @@ func applyViaUpload(t *testing.T, d *Deps, env *dpEnv, tokenID string, in ApplyC
 	return callTool(t, applyCommits(d, tokenID), retry)
 }
 
-// applyInput builds the metadata-phase input; commits are filled by
+// applyInput builds the metadata-step input; commits are filled by
 // applyViaUpload.
 func applyInput(repo, branch, base string) ApplyCommitsInput {
 	return ApplyCommitsInput{
@@ -317,11 +317,12 @@ func TestApplyCommitsHappyPath(t *testing.T) {
 	if out.TreeSHA != gitOut(t, client, "rev-parse", "HEAD^{tree}") {
 		t.Errorf("head tree = %s, want client HEAD tree", out.TreeSHA)
 	}
-	// Host identity on every commit.
+	// Host identity on every commit: the fixture sets a repo-local identity
+	// (initRepo), which wins over the config host identity.
 	log := gitOut(t, host, "log", "--format=%an <%ae>", "-2")
 	for _, line := range strings.Split(log, "\n") {
-		if line != "Test Broker <test@host.local>" {
-			t.Errorf("host author = %q, want Test Broker <test@host.local>", line)
+		if line != "Test User <test@example.com>" {
+			t.Errorf("host author = %q, want Test User <test@example.com> (repo-local wins)", line)
 		}
 	}
 	// Host tree is clean and on main.
@@ -777,14 +778,16 @@ func TestBootstrapEmptyRepo(t *testing.T) {
 			t.Errorf("commit %d sha not re-authored", i)
 		}
 	}
-	// Host branch exists with 3 commits, host identity, clean tree.
+	// Host branch exists with 3 commits, clean tree. The fixture sets no
+	// repo-local identity (emptyHostRepo), so the config host identity
+	// fallback is pinned — this assertion locks the fallback path.
 	if n := gitOut(t, host, "rev-list", "--count", "main"); n != "3" {
 		t.Errorf("host main count = %s, want 3", n)
 	}
 	log := gitOut(t, host, "log", "--format=%an", "main")
 	for _, line := range strings.Split(log, "\n") {
 		if line != "Test Broker" {
-			t.Errorf("host author = %q", line)
+			t.Errorf("host author = %q, want Test Broker (config fallback)", line)
 		}
 	}
 	if status := gitOut(t, host, "status", "--porcelain"); status != "" {

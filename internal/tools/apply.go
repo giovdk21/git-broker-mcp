@@ -91,7 +91,7 @@ type ApplyCommitsOutput struct {
 }
 
 // commitWork is one commit to replay with its patch bytes in hand (after a
-// successful upload phase).
+// successful upload step).
 type commitWork struct {
 	Message string
 	Patch   []byte
@@ -118,7 +118,7 @@ func applyCommits(d *Deps, tokenID string) mcp.ToolHandlerFor[ApplyCommitsInput,
 		}
 
 		if in.RequestState != "" {
-			// Retry phase: verify the uploads, then apply. The stored
+			// Retry step: verify the uploads, then apply. The stored
 			// pending request is authoritative for branch/base_sha/commits.
 			pend, patches, err := d.DataPlane.CompleteUpload(tokenID, repo.ID, in.RequestState)
 			if err != nil {
@@ -131,7 +131,7 @@ func applyCommits(d *Deps, tokenID string) mcp.ToolHandlerFor[ApplyCommitsInput,
 			return d.finishApply(ctx, repo, tokenID, pend.Branch, pend.BaseSHA, pend.AllowNonempty, commits, out)
 		}
 
-		// Metadata phase: validate the declared metadata, then hand out
+		// Metadata step: validate the declared metadata, then hand out
 		// single-use upload URLs. No patch bytes have arrived yet.
 		if err := d.checkBranchName(ctx, repo, in.Branch); err != nil {
 			return nil, out, err
@@ -208,7 +208,7 @@ func validateCommitMetadata(commits []dataplane.CommitMeta) error {
 	return nil
 }
 
-// finishApply runs the locked apply phase shared by the retry path: branch
+// finishApply runs the locked apply step shared by the retry path: branch
 // validation, clean-tree requirement, then the normal or bootstrap apply.
 func (d *Deps) finishApply(ctx context.Context, repo repos.Repo, tokenID, branch, baseSHA string, allowNonempty bool, commits []commitWork, out ApplyCommitsOutput) (*mcp.CallToolResult, ApplyCommitsOutput, error) {
 	defer d.lock(repo.ID)()
@@ -614,6 +614,10 @@ func allSections(parsed []*parsedPatch) []patchSection {
 // real apply --index, then a commit under the host identity with fresh
 // timestamps. Returns the per-commit host shas.
 func (d *Deps) applyCommitList(ctx context.Context, repo repos.Repo, commits []commitWork) ([]ApplyCommitResult, error) {
+	// Resolve the commit identity once per call, under the repo lock:
+	// repo-local user.name/user.email win (e.g. set via set_repo_identity),
+	// unset fields are pinned to the configured host identity.
+	idArgs := d.identityArgs(ctx, repo)
 	results := make([]ApplyCommitResult, 0, len(commits))
 	for i, c := range commits {
 		if _, err := d.gitStdin(ctx, repo, c.Patch, d.disarmArgs("apply", "--check", "--index")...); err != nil {
@@ -623,13 +627,10 @@ func (d *Deps) applyCommitList(ctx context.Context, repo repos.Repo, commits []c
 			return nil, commitFailError(i, c.Message, "apply", err)
 		}
 		// The executor environment carries no GIT_AUTHOR_DATE /
-		// GIT_COMMITTER_DATE, so git stamps fresh timestamps; -c pins the
-		// host identity and disables signing. Hooks are disarmed.
-		commitArgs := []string{
-			"-c", "user.name=" + d.AuthorName,
-			"-c", "user.email=" + d.AuthorEmail,
-			"-c", "commit.gpgsign=false",
-		}
+		// GIT_COMMITTER_DATE, so git stamps fresh timestamps. Identity
+		// args pin only the fields the repo does not set locally (resolved
+		// once above); signing is disabled and hooks are disarmed.
+		commitArgs := append(append([]string{}, idArgs...), "-c", "commit.gpgsign=false")
 		commitArgs = append(commitArgs, d.disarmArgs("commit", "-q", "-m", c.Message)...)
 		if _, err := d.git(ctx, repo, commitArgs...); err != nil {
 			return nil, commitFailError(i, c.Message, "commit", err)

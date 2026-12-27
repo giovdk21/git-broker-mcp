@@ -316,9 +316,10 @@ func TestBootstrapImportEmptyRepo(t *testing.T) {
 	if data, err := os.ReadFile(filepath.Join(dir, "dir", "b.txt")); err != nil || string(data) != "world\n" {
 		t.Errorf("worktree dir/b.txt = %q, %v", data, err)
 	}
-	// The commit is authored under the host identity.
-	if got := gitOut(t, dir, "log", "--format=%an <%ae>", "-1"); got != "Test Broker <broker@host.local>" {
-		t.Errorf("author = %q", got)
+	// The commit is authored under the repo-local identity (the fixture
+	// sets one via git config), which wins over the config host identity.
+	if got := gitOut(t, dir, "log", "--format=%an <%ae>", "-1"); got != "Test User <test@example.com>" {
+		t.Errorf("author = %q, want Test User <test@example.com> (repo-local wins)", got)
 	}
 }
 
@@ -439,7 +440,7 @@ func TestBootstrapImportBadArchiveLeavesHostUntouched(t *testing.T) {
 	}
 }
 
-// TestBootstrapImportMetadataValidation checks metadata-phase rejections.
+// TestBootstrapImportMetadataValidation checks metadata-step rejections.
 func TestBootstrapImportMetadataValidation(t *testing.T) {
 	d, _, _, _ := newArchiveDeps(t)
 	call := func(in BootstrapImportInput) error {
