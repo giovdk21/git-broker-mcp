@@ -77,12 +77,38 @@ go build ./cmd/git-broker-mcp
 # or: go build -o git-broker-mcp.exe ./cmd/git-broker-mcp   (Windows)
 ```
 
+### Before you begin: install the agent skill (client side)
+
+On the machine where your AI agent runs, install the
+[`git-broker-client`](skills/git-broker-client/SKILL.md) skill **before**
+connecting the agent to the broker:
+
+```sh
+npx skills add giovdk21/git-broker-mcp
+```
+
+Without this skill the agent can see the broker's MCP tools but won't know
+the client contract — the one-time linking consent, the
+`.git-broker-mcp.local.json` link file, or how to fetch bulk data (patches,
+file contents) through the skill's bundled `scripts/harness.py` instead of
+inlining them into its context. The skill needs to be installed on the
+client side; the broker host steps below are independent.
+
+> Security scanners may flag agent skills that handle credentials or run
+> local scripts — review the skill source before installing.
+
 ### 1. Provision the broker HOME: `git-broker-mcp init`
 
 ```sh
 git-broker-mcp init            # guided terminal wizard
 git-broker-mcp init --no-input # scripting: structure only + printed instructions
 ```
+
+**New PC or VM?** The full provisioning runbook — what the forge-hosts prompt
+means, which tokens to create on GitHub/GitLab (with scopes), SSH + HTTPS setup,
+and how to clone your repos into a scan root — lives in
+[docs/provisioning.md](docs/provisioning.md). Use it as a reference alongside
+`init`, whether you run the wizard or provision by hand.
 
 Git subprocesses run with an **isolated, broker-owned `HOME`** — they
 deliberately cannot see your real home directory (see
@@ -113,6 +139,15 @@ the PR/MR tools inherit the host user's own CLI auth by default (override with
 Prefer to provision by hand, use a custom `git.home_dir`, or run on an
 air-gapped host? See the
 [appendix](#appendix-manual-broker-home-provisioning).
+
+**Before step 2:** test the broker credentials and clone your repos into a
+folder you designate as a scan root — one folder (e.g. `~/repos`) or per forge
+(e.g. `~/repos/github`, `~/repos/gitlab`). The config editor scans existing
+clones under the roots you pick; it does not clone anything itself. Quick check
+that the broker can read a remote (must list refs without prompting):
+`HOME=<broker-home> git ls-remote <remote-url>`. Clone methods — as yourself
+via `gh repo clone` / `glab repo clone`, or as the broker — are in
+[docs/provisioning.md](docs/provisioning.md#cloning-repos-into-a-scan-root).
 
 ### 2. Create the config: `git-broker-mcp config`
 
@@ -196,25 +231,7 @@ handed to clients are built from it.
 anything beyond that, see [docs/reverse-proxy.md](docs/reverse-proxy.md) to
 terminate TLS at a reverse proxy.
 
-### 5. Install the agent skill
-
-```sh
-npx skills add giovdk21/git-broker-mcp
-```
-
-This installs the [`git-broker-client`](skills/git-broker-client/SKILL.md)
-skill (agentskills.io format) into your agent's skills directory. The skill
-teaches the agent the client contract: on the first git operation in a
-project it asks once whether to enable the broker for that project; on yes it
-calls `link_repo` and writes `.git-broker-mcp.local.json` (per-user link
-state — suggest gitignoring it), on no it records the opt-out. Bulk transfers
-(patches, file contents) go through the skill's bundled `scripts/harness.py`
-`put`/`get` tool (stdlib-only Python, Windows/macOS/Linux).
-
-> Security scanners may flag agent skills that handle credentials or run local
-> scripts — review the skill source before installing.
-
-### 6. Optional: validate your setup
+### 5. Optional: validate your setup
 
 [`docs/reference-harness.py`](docs/reference-harness.py) is a stdlib-only
 Python smoke test that runs the full client loop against your running broker
@@ -244,6 +261,47 @@ lives in [docs/client-harness.md](docs/client-harness.md).
 
 ## How it works
 
+```mermaid
+flowchart LR
+    subgraph Client["Agent / MCP client"]
+        A["agent<br/>holds only a per-token bearer secret<br/>no git credentials"]
+    end
+
+    subgraph Host["host machine"]
+        subgraph Broker["git-broker-mcp serve"]
+            MCP["MCP endpoint<br/>127.0.0.1:8765/mcp<br/>Streamable HTTP"]
+            ACL["authn + ACL<br/>per token, per repo<br/>tiers: read / commit / push / merge<br/>deny-by-default"]
+            EX["hardened git executor<br/>direct argv, whitelist env<br/>no prompts, no hooks"]
+            FC["forge CLIs (merge tier)<br/>gh / glab, host CLI auth"]
+        end
+
+        subgraph Home["broker HOME (0700, isolated)"]
+            GC[".gitconfig<br/>identity + credential helper"]
+            CR[".git-credentials (0600)<br/>HTTPS tokens, per host"]
+            SH[".ssh/ (0700)<br/>keys, config, known_hosts"]
+        end
+
+        RP["local clones<br/>under scan roots"]
+        AU["audit.jsonl (0600)"]
+    end
+
+    FO["origin forge<br/>GitHub / GitLab"]
+
+    A ==>|"tool call + bearer token"| MCP
+    MCP --> ACL
+    ACL ==>|"tier allows"| EX
+    EX ==>|"runs with HOME = broker HOME"| Home
+    EX --> RP
+    RP ==>|"fetch / push, creds from broker HOME"| FO
+    ACL -->|"merge tier"| FC
+    FC ==>|"PR / MR lifecycle"| FO
+    EX -.->|"every tool call"| AU
+    MCP -.->|"bulk data: single-use capability URL<br/>data plane, sha256-verified"| A
+```
+
+*The agent never holds git credentials — all of them live in the broker HOME
+on the host. The bullets below detail each arrow.*
+
 - **Credentials stay on the host.** Git subprocesses run with direct argv
   (never a shell) and per-command timeouts, under the isolated, broker-owned
   `HOME` from step 1: they cannot see your real `~/.ssh` or
@@ -266,9 +324,12 @@ lives in [docs/client-harness.md](docs/client-harness.md).
   transfers — treat it like a password. See
   [docs/client-harness.md](docs/client-harness.md) for the client contract.
 - **Host and client histories differ by design.** Host-side commits are
-  re-authored under `host_identity` with fresh timestamps, so client and host
+  re-authored under the repo's author identity — repo-local
+  `user.name`/`user.email` when set (e.g. via `set_repo_identity`), otherwise
+  the config `host_identity` fallback — with fresh timestamps, so client and host
   shas never match; equality is verified at the tree level. The broker never
-  rewrites published history — there is no force-push. The reasoning behind
+  rewrites published history — there is no force-push (unpushed local commits
+  can be re-identified plan-first via `rewrite_unpushed_identity`). The reasoning behind
   these and the other design decisions is recorded in
   [docs/adr/](docs/adr/).
 
@@ -303,7 +364,7 @@ preserves untouched.
 A one-shot local web editor — no resident admin server, no auth system. It
 binds `127.0.0.1` on an ephemeral port with a random unguessable URL path
 token, auto-opens your browser (`--no-browser` prints the URL instead), and
-exits after you save, after ~5 minutes idle, or on Ctrl-C (without saving). It
+exits after you save, after ~10 minutes idle (the page shows a live countdown with an Extend button), or on Ctrl-C (without saving). It
 manages scan roots, tokens (secrets are generated automatically, displayed
 masked, and revealing one is recorded in the audit log), per-repo access tiers
 per token, per-token push rules, and the advanced `server.*` / `git.*` /
@@ -345,7 +406,11 @@ with rationale. Short version:
   so concurrent requests cannot corrupt a repo, but multi-client workflows are
   not coordinated.
 - No `stash`/`reset --hard`/`rebase` tools by design; **no force-push, ever** —
-  the broker never rewrites published history.
+  the broker never rewrites published history (`rewrite_unpushed_identity`
+  re-identifies unpushed local commits only, plan-first, with a backup ref).
+- **Commit signing is not supported** — the broker pins `commit.gpgsign=false`
+  and holds no signing key, so repos that require signed commits reject broker
+  pushes. See [docs/known-limitations.md](docs/known-limitations.md).
 - Downstream sync (host → client) is patch-based.
 - No hot-reload: config changes require restarting `serve`.
 - A stateful MCP session stays bound to the token that created it.
@@ -375,32 +440,9 @@ pre-release, `v0.1.0` for stable.
 
 ## Appendix: manual broker HOME provisioning
 
-The alternative to `git-broker-mcp init` — for custom `git.home_dir` setups,
-air-gapped hosts, or operators who prefer the explicit path. Create the broker
-HOME yourself (default locations in step 1's table; the broker auto-creates it
-mode `0700` on first start if missing, but empty) and put what your setup needs
-inside:
-
-- **`.gitconfig`** (mode `0600`) — with `[user] name` / `email` (the config
-  editor prefills `host_identity` from these in step 2) and, for HTTPS remotes,
-  a `credential` helper (e.g. `credential.helper store` plus a
-  `.git-credentials` file, mode `0600`, with `https://<user>:<token>@<host>`
-  lines).
-- **`.ssh/`** (mode `0700`) — for SSH remotes: your key(s), `config` Host
-  blocks (`IdentityFile` + `IdentitiesOnly yes` per host), and `known_hosts`.
-  Provision `known_hosts` **manually with out-of-band fingerprint
-  verification** — get the forge's published host-key fingerprint over a
-  channel you already trust, add the key
-  (`ssh-keyscan <host> >> <broker-home>/.ssh/known_hosts` or copy a verified
-  entry), then compare `ssh-keygen -lf` output against that fingerprint before
-  first use. `ssh-keyscan` alone is trust-on-first-use: a man-in-the-middle on
-  first contact becomes trusted permanently. Without `known_hosts` every SSH
-  remote fails closed under `BatchMode=yes`. Full procedure:
-  [docs/configuration.md](docs/configuration.md#manually-provisioning-ssh-known_hosts).
-
-Skip the credential parts if your remotes need no authentication (local paths,
-public HTTPS reads) — the identity prefill then falls back to a placeholder you
-can edit in the editor. Optional: set `git.home_dir` in the config to point at
-a directory you control instead (must be an absolute path). `init` targets the
-default home, so a custom `git.home_dir` is provisioned manually per this
-appendix.
+This appendix has moved to [docs/provisioning.md](docs/provisioning.md) — the
+full manual provisioning reference: broker HOME layout, the three credential
+stores, per-forge SSH/HTTPS setup with token scopes for GitHub and GitLab,
+`known_hosts` fingerprint verification, and cloning repos into a scan root.
+`init` automates the structure; that document is the reference for doing it by
+hand, for custom `git.home_dir` setups, or on air-gapped hosts.
