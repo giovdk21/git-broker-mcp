@@ -21,6 +21,9 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: Vet and test
         run: go vet ./... && go test ./...
+      - name: Race detector (needs cgo/gcc — ubuntu runner has it)
+        if: matrix.os == 'ubuntu-latest'
+        run: go test -race ./...
       - name: Dependency age gate (releases must be >= 14 days old)
         if: matrix.os == 'ubuntu-latest'
         run: go run ./cmd/dep-age-gate -age 336h
