@@ -45,8 +45,8 @@ Minimal example:
 | `host_identity.name` / `.email` | required | Fallback git author identity for host-side commits: pinned only for fields the repo does not set locally — repo-local `user.name`/`user.email` wins (e.g. set via the `set_repo_identity` tool). The config editor prefills both from the broker HOME's `git config --global user.name` / `user.email` when creating a new config (fallback: `Host Broker <broker@host.local>`) |
 | `tokens.<id>.secret` | required | Bearer credential, ≥ 16 chars; `<id>` is the audit-log identity |
 | `tokens.<id>.repos` | required | Map of repo ID → `"read"` / `"read+commit"` / `"read+commit+push"` / `"read+commit+push+merge"`; must be non-empty |
-| `tokens.<id>.push.allow` | all branches | Glob list of branches a push-tier token may push |
-| `tokens.<id>.push.deny` | `["main", "master"]` | Protected branches; explicit `[]` protects nothing |
+| `tokens.<id>.push.allow` | all branches | Glob list of branches a push-tier token may push **directly** (via the `push` tool; merge-tier PR lifecycle is separate — see the note below the table) |
+| `tokens.<id>.push.deny` | `["main", "master"]` | Protected branches for direct pushes; explicit `[]` protects nothing (merging a PR into a deny-listed branch is merge-tier, not a push — see the note below the table) |
 | `audit.path` | required | JSONL audit log path (parent dirs created, mode `0600`) |
 | `git.binary` | PATH lookup | Absolute path override; `.exe` suffix auto-tried on Windows |
 | `git.home_dir` | `%APPDATA%\git-broker-mcp\home` (Windows), `~/Library/Application Support/git-broker-mcp/home` (macOS), `~/.config/git-broker-mcp/home` (Linux; `$XDG_CONFIG_HOME` respected) — a `home/` sibling of the default `config.json`, created automatically on first start | Broker-owned `HOME` for git subprocesses — provision credentials + identity here. `git-broker-mcp init` provisions the default home (permissions, git identity, per-host SSH keys, known_hosts, HTTPS credential structure); a custom `git.home_dir` is provisioned manually ([provisioning.md](provisioning.md)). See README *Getting started* step 1 and *Configuration* for the rationale |
@@ -61,6 +61,19 @@ Minimal example:
 | `archive.upload_max_mb` | `128` | Compressed archive size cap (MB), shared by `bootstrap_import` uploads and clone downloads |
 | `archive.file_max_mb` | `64` | Per-file expanded size cap (MB) on archive extraction |
 | `archive.total_max_mb` | `512` | Total expanded size cap (MB) on archive extraction |
+
+Push `allow`/`deny` rules scope **direct pushes** (the `push` tool) only.
+Merge-tier PR lifecycle — `create_pr`/`create_mr`, `update_pr`, `approve_pr`,
+`merge_pr` — is governed by the merge tier alone. That includes merging a PR
+into a deny-listed branch and `merge_pr`'s `delete_branch` option deleting
+the source branch on origin: both are branch writes performed as PR
+lifecycle, not as pushes. The semantics mirror forge branch protection
+(e.g. GitHub "require a pull request before merging"): protected branches
+refuse direct pushes and the PR merge is the sanctioned write path. An
+operator who wants a token to never write a branch by *any* path must not
+grant it the merge tier (or rely on forge-side branch protection, which the
+broker does not bypass). See
+[ADR 0016](adr/0016-push-rules-scope-and-merge-tier.md).
 
 The `archive.*` caps bound disk usage, not memory — extraction and transfer
 stream — but a small compressed archive can expand to many GB (decompression

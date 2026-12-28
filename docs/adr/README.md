@@ -38,3 +38,4 @@ Conventions:
 | [0013](0013-tls-termination-at-reverse-proxy.md) | TLS termination at a reverse proxy, not broker-native TLS | accepted |
 | [0014](0014-init-wizard-provisioning.md) | `init` wizard: terminal provisioning of the broker HOME, standard tool files, no secret capture | accepted |
 | [0015](0015-repo-local-identity-and-unpushed-rewrite.md) | Repo-local commit identity with config fallback, and unpushed-only identity rewrite | accepted |
+| [0016](0016-push-rules-scope-and-merge-tier.md) | Push rules scope direct pushes; the merge tier governs PR lifecycle | accepted |
