@@ -87,7 +87,17 @@ const (
 	// slow-trickle client cannot hold a goroutine and file descriptor
 	// indefinitely.
 	maxUploadDuration = 10 * time.Minute
+	// maxConcurrentDownloads caps how many artifact streams may be in
+	// flight at once, so a fleet of slow readers cannot pin unbounded
+	// goroutines, file descriptors, and artifact files.
+	maxConcurrentDownloads = 2
 )
+
+// maxDownloadDuration bounds how long a single GET may stream an artifact,
+// the download-side mirror of maxUploadDuration: a slow-trickle reader
+// cannot pin the goroutine, file descriptor, and artifact file
+// indefinitely. Var so tests can shrink it.
+var maxDownloadDuration = 30 * time.Minute
 
 // capabilityTokenBytes is the random size of capability tokens and request
 // states: 32 bytes = 256 bits, well above the >=128-bit requirement.
@@ -209,6 +219,7 @@ type Store struct {
 	audit       *audit.Logger
 	now         func() time.Time
 	limiter     *rateLimiter
+	downloadSem chan struct{}
 
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -271,6 +282,7 @@ func NewStore(opts Options) (*Store, error) {
 		audit:       opts.Audit,
 		now:         now,
 		limiter:     &rateLimiter{window: rateWindow, max: rateMax, hits: map[string][]time.Time{}},
+		downloadSem: make(chan struct{}, maxConcurrentDownloads),
 		stop:        make(chan struct{}),
 	}
 	s.wg.Add(1)
@@ -963,6 +975,18 @@ func (s *Store) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "download URL is unknown, expired, or already used", http.StatusNotFound)
 		return
 	}
+	// Bound concurrent streams: reject instead of queueing, so a slow
+	// reader cannot hold the only slot forever and waiters cannot pile
+	// up. The capability is NOT consumed on rejection — the client can
+	// retry the same URL once a slot frees.
+	select {
+	case s.downloadSem <- struct{}{}:
+		defer func() { <-s.downloadSem }()
+	default:
+		s.mu.Unlock()
+		http.Error(w, "too many concurrent downloads; retry the same URL shortly", http.StatusTooManyRequests)
+		return
+	}
 	// Single-use: consume before streaming.
 	cap.Used = true
 	delete(s.caps, token)
@@ -985,6 +1009,13 @@ func (s *Store) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", `attachment; filename="`+cap.Op+`"`)
 	w.Header().Set("Content-Length", strconv.FormatInt(cap.Size, 10))
 	w.Header().Set("X-Content-SHA256", cap.SHA256)
+	// Bound the stream duration so a slow-trickle reader cannot pin the
+	// goroutine, file descriptor, and artifact file indefinitely — the
+	// download-side mirror of maxUploadDuration. On expiry io.Copy fails
+	// and the deferred cleanup above removes the artifact.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(maxDownloadDuration)); err != nil {
+		slog.Warn("dataplane: set download write deadline", "error", err)
+	}
 	n, copyErr := io.Copy(w, f)
 	ev := audit.Event{
 		Token: cap.TokenID, Repo: cap.Repo, Tool: "dp_download", Status: "ok",

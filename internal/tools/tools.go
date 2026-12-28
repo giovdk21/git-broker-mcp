@@ -7,8 +7,10 @@ package tools
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -63,6 +65,36 @@ type Deps struct {
 	Endpoint string
 }
 
+// mcpBodyReadTimeout bounds how long the broker spends reading one MCP
+// request body. Legitimate MCP bodies are small JSON documents that are
+// read immediately, and long tool calls begin only after the body is fully
+// read — so a read deadline cannot cut legitimate work short; it only
+// stops a slow-trickle client from pinning a goroutine and a connection
+// indefinitely. Var so tests can shrink it.
+var mcpBodyReadTimeout = 2 * time.Minute
+
+// mcpSessionTimeout is the idle lifetime of a stateful MCP session: a
+// session with no request in flight for this long is closed server-side
+// and its ID starts answering 404 "session not found", at which point the
+// client re-initializes per the MCP specification. The SDK pauses the idle
+// timer while a request is in flight, so long tool calls are unaffected,
+// and closing a session releases any stream held open on it. Var so tests
+// can shrink it.
+var mcpSessionTimeout = 4 * time.Hour
+
+// withReadDeadline bounds the time spent reading a single request body
+// (see mcpBodyReadTimeout). Applied per route: the data-plane upload
+// endpoint carries its own duration bound, and a server-wide ReadTimeout
+// would have to stay at least that long, weakening the bound here.
+func withReadDeadline(next http.Handler, timeout time.Duration) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(timeout)); err != nil {
+			slog.Warn("tools: set request read deadline", "error", err)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // NewHandler builds the full HTTP handler: request dispatch between the MCP
 // endpoint and the data-plane endpoints. The MCP endpoint sits behind bearer
 // auth + Origin validation; the data-plane endpoints sit behind Origin
@@ -79,6 +111,12 @@ type Deps struct {
 // keeps the original token's identity. With one client per broker this is
 // acceptable; stateless mode (StreamableHTTPOptions.Stateless) would remove
 // the binding if ever needed.
+//
+// Sessions also idle-expire after mcpSessionTimeout: the SDK pauses the idle
+// timer while a request is in flight (long tool calls are safe) and closing
+// a session releases any stream held open on it. A client whose session was
+// closed gets 404 "session not found" and re-initializes per the MCP
+// specification — see docs/known-limitations.md.
 func NewHandler(d *Deps) http.Handler {
 	servers := make(map[string]*mcp.Server)
 	for _, tokenID := range d.ACL.TokenIDs() {
@@ -95,7 +133,10 @@ func NewHandler(d *Deps) http.Handler {
 			return nil // auth middleware already rejected the request
 		}
 		return servers[id.TokenID]
-	}, &mcp.StreamableHTTPOptions{}))
+	}, &mcp.StreamableHTTPOptions{SessionTimeout: mcpSessionTimeout}))
+	// Bound slow-trickle request bodies on the MCP endpoint only (see
+	// withReadDeadline); the data-plane routes carry their own bounds.
+	mcpHandler = withReadDeadline(mcpHandler, mcpBodyReadTimeout)
 
 	var dpHandler http.Handler
 	if d.DataPlane != nil {

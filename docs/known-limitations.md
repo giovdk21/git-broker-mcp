@@ -15,6 +15,15 @@ noted where they exist.
   Presenting a different valid token with an existing session ID keeps the
   original identity. Acceptable under one-client-per-broker; stateless mode
   is the escape hatch.
+- **MCP sessions idle-expire after 4 hours.** A session with no request in
+  flight for 4 hours is closed server-side, and requests carrying its ID
+  then get HTTP 404 "session not found". Per the MCP specification the
+  client must send a fresh `initialize` and retry; most clients do this
+  automatically, but some SDK versions surface the 404 as an error instead
+  — a client that suddenly fails with "session not found" needs a
+  reconnect. Long-running tool calls are unaffected: the idle timer pauses
+  while a request is in flight, and closing a session releases any stream
+  held open on it.
 
 ## Tool surface (by design)
 

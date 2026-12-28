@@ -15,6 +15,9 @@ Subcommands:
         [--sha256 <hex>] [--size <bytes>]
         Download from a single-use download capability URL, verify the
         sha256/size when given, and write the bytes to --out.
+        Streams to disk in chunks (memory stays bounded whatever the
+        peer claims); aborts early if the byte count exceeds --size or
+        the broker's Content-Length header.
 
 The capability URL is the sole credential for these transfers — no
 Authorization header or any other secret is needed or accepted.
@@ -33,6 +36,17 @@ import sys
 import urllib.request
 import urllib.error
 
+# Seconds per blocking socket operation (connect/read/write). Generous on
+# purpose: slow links (e.g. weak wifi) must not be cut off mid-transfer,
+# but a peer that stalls completely cannot hang the harness forever.
+HTTP_TIMEOUT = 300
+
+# Fallback read ceiling when neither --size nor a Content-Length header
+# bounds the response (1 GiB — above every default broker artifact cap).
+DEFAULT_MAX_BYTES = 1 << 30
+
+READ_CHUNK = 64 * 1024
+
 
 def http_put(url, fileobj):
     """Stream a file object to a capability URL (data-plane upload).
@@ -43,15 +57,65 @@ def http_put(url, fileobj):
     The capability URL is the sole credential; no Authorization header.
     """
     req = urllib.request.Request(url, data=fileobj, method="PUT")
-    with urllib.request.urlopen(req) as res:
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as res:
         return res.status
 
 
-def http_get(url):
-    """Download raw bytes from a capability URL (data-plane download)."""
+def http_get(url, out_path, max_bytes=None, expected_sha=None):
+    """Download from a capability URL straight to disk.
+
+    The response is streamed to `out_path + ".part"` in 64 KiB chunks —
+    never buffered whole — while sha256 and the byte count are computed
+    incrementally, so a malicious or broken peer cannot exhaust this
+    machine's memory no matter what size it claims. Reading stops with an
+    error as soon as the byte count exceeds `max_bytes` (the --size flag),
+    else the broker's Content-Length header, else a generous built-in
+    ceiling; a response that ends early relative to its Content-Length is
+    rejected as truncated. The digest and size are verified against
+    `expected_sha` / `max_bytes` before the .part file is renamed to
+    `out_path`; on any failure the .part file is removed, so `out_path`
+    never holds partial or unverified data. Returns (sha256_hex, size,
+    headers); raises ValueError on any violation.
+    """
     req = urllib.request.Request(url)
-    with urllib.request.urlopen(req) as res:
-        return res.read(), res.headers
+    part_path = out_path + ".part"
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as res:
+            advertised = res.headers.get("Content-Length")
+            bound = max_bytes
+            if bound is None and advertised is not None:
+                try:
+                    bound = int(advertised)
+                except ValueError:
+                    bound = None
+            if bound is None:
+                bound = DEFAULT_MAX_BYTES
+            with open(part_path, "wb") as out:
+                while True:
+                    chunk = res.read(READ_CHUNK)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > bound:
+                        raise ValueError(f"response exceeds the expected size ({bound} bytes)")
+                    digest.update(chunk)
+                    out.write(chunk)
+            if max_bytes is None and advertised is not None and size != int(advertised):
+                raise ValueError(f"truncated response: got {size} of {advertised} bytes")
+            if max_bytes is not None and size != max_bytes:
+                raise ValueError(f"size mismatch: got {size} bytes, expected {max_bytes}")
+            hexdigest = digest.hexdigest()
+            if expected_sha and hexdigest != expected_sha.lower():
+                raise ValueError(f"sha256 mismatch: got {hexdigest}, expected {expected_sha}")
+            headers = res.headers
+        os.replace(part_path, out_path)
+        return hexdigest, size, headers
+    except BaseException:
+        if os.path.exists(part_path):
+            os.remove(part_path)
+        raise
 
 
 def cmd_put(args):
@@ -62,16 +126,12 @@ def cmd_put(args):
 
 
 def cmd_get(args):
-    data, _ = http_get(args.url)
-    digest = hashlib.sha256(data).hexdigest()
-    if args.sha256 and digest != args.sha256.lower():
-        sys.exit(f"sha256 mismatch: got {digest}, expected {args.sha256}")
-    if args.size is not None and len(data) != args.size:
-        sys.exit(f"size mismatch: got {len(data)} bytes, expected {args.size}")
-    with open(args.out, "wb") as f:
-        f.write(data)
+    try:
+        digest, size, _ = http_get(args.url, args.out, args.size, args.sha256)
+    except ValueError as e:
+        sys.exit(f"download refused: {e}")
     verified = "sha256 verified" if args.sha256 else "no digest given"
-    print(f"saved to {args.out}, {len(data)} bytes, {verified}: {digest[:12]}...")
+    print(f"saved to {args.out}, {size} bytes, {verified}: {digest[:12]}...")
 
 
 def main():

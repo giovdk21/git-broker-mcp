@@ -45,6 +45,18 @@ import urllib.request
 import urllib.error
 
 
+# Seconds per blocking socket operation (connect/read/write). Generous on
+# purpose: slow links must not be cut off mid-transfer, but a peer that
+# stalls completely cannot hang the harness forever.
+HTTP_TIMEOUT = 300
+
+# Fallback read ceiling when no Content-Length bounds the response
+# (1 GiB — above every default broker artifact cap).
+DEFAULT_MAX_BYTES = 1 << 30
+
+READ_CHUNK = 64 * 1024
+
+
 def http_put(url, fileobj):
     """Stream a file object to a capability URL (data-plane upload).
 
@@ -54,15 +66,41 @@ def http_put(url, fileobj):
     No Authorization header: the capability URL is the sole credential.
     """
     req = urllib.request.Request(url, data=fileobj, method="PUT")
-    with urllib.request.urlopen(req) as res:
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as res:
         return res.status
 
 
 def http_get(url):
-    """Download raw bytes from a capability URL (data-plane download)."""
+    """Download raw bytes from a capability URL (data-plane download).
+
+    The read is bounded by the broker's Content-Length header (else a
+    generous built-in ceiling), so a malicious or broken peer cannot
+    exhaust this machine's memory; a response that ends early relative to
+    its Content-Length is rejected as truncated.
+    """
     req = urllib.request.Request(url)
-    with urllib.request.urlopen(req) as res:
-        return res.read(), res.headers
+    with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as res:
+        advertised = res.headers.get("Content-Length")
+        bound = DEFAULT_MAX_BYTES
+        if advertised is not None:
+            try:
+                bound = int(advertised)
+            except ValueError:
+                pass
+        chunks = []
+        remaining = bound + 1  # one extra byte detects overflow
+        while remaining > 0:
+            chunk = res.read(min(READ_CHUNK, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+        if len(data) > bound:
+            raise ValueError(f"response exceeds the expected size ({bound} bytes)")
+        if advertised is not None and len(data) != int(advertised):
+            raise ValueError(f"truncated response: got {len(data)} of {advertised} bytes")
+        return data, res.headers
 
 
 class Broker:
@@ -74,7 +112,7 @@ class Broker:
         self.session = None
         self.next_id = 1
 
-    def _post(self, path, payload, session=True):
+    def _post(self, path, payload, session=True, _retried=False):
         req = urllib.request.Request(
             self.url + path,
             data=json.dumps(payload).encode(),
@@ -86,11 +124,20 @@ class Broker:
                 **({"Mcp-Session-Id": self.session} if session and self.session else {}),
             },
         )
-        with urllib.request.urlopen(req) as res:
-            session_id = res.headers.get("Mcp-Session-Id")
-            if session_id:
-                self.session = session_id
-            body = res.read().decode()
+        try:
+            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as res:
+                session_id = res.headers.get("Mcp-Session-Id")
+                if session_id:
+                    self.session = session_id
+                body = res.read().decode()
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and session and self.session and not _retried:
+                # The broker closed the session (idle expiry): per the MCP
+                # specification, re-initialize and retry the request once.
+                self.session = None
+                self.connect()
+                return self._post(path, payload, session, _retried=True)
+            raise
         if not body.strip():
             # e.g. 202 Accepted with no content for notifications.
             return {}

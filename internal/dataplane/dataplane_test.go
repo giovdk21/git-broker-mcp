@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -748,5 +751,111 @@ func TestCompleteUploadArtifactRejectsMulti(t *testing.T) {
 	}
 	if _, _, err := env.store.CompleteUploadArtifact("alice", "org/app", state); err == nil {
 		t.Error("expected single-artifact refusal for a multi-patch request")
+	}
+}
+
+// rawGet opens a raw TCP connection and sends a GET for path, then returns
+// the connection without reading anything: the server side blocks in
+// io.Copy once the socket buffers fill, which is how a slow-trickle reader
+// holds a download slot.
+func rawGet(t *testing.T, baseURL, path string) net.Conn {
+	t.Helper()
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", path, u.Host); err != nil {
+		conn.Close()
+		t.Fatal(err)
+	}
+	return conn
+}
+
+// TestDownloadConcurrencyCap checks that at most maxConcurrentDownloads
+// artifact streams are in flight: further requests are rejected with 429
+// WITHOUT consuming their capability, and the same URL succeeds once a
+// slot frees.
+func TestDownloadConcurrencyCap(t *testing.T) {
+	env := newTestEnv(t)
+	// Large enough that a non-reading client fills the socket buffers and
+	// the server blocks in io.Copy, holding its slot.
+	content := make([]byte, 4<<20)
+	mint := func(op string) string {
+		ins, err := env.store.BeginDownload("alice", "org/app", op, content)
+		if err != nil {
+			t.Fatalf("BeginDownload: %v", err)
+		}
+		return strings.TrimPrefix(ins.URL, env.url)
+	}
+	p1, p2, p3 := mint("pull"), mint("diff"), mint("show_file")
+
+	c1 := rawGet(t, env.url, p1)
+	defer c1.Close()
+	c2 := rawGet(t, env.url, p2)
+	defer c2.Close()
+	time.Sleep(300 * time.Millisecond) // let both handlers block in io.Copy
+
+	res := env.do(t, http.MethodGet, p3, "", nil, -1)
+	readBody(t, res) // always drain+close so a pre-fix 200 cannot leave the handler blocked
+	if res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("third concurrent download: HTTP %d, want 429", res.StatusCode)
+	}
+
+	// Free both slots: closing the raw connections makes the handlers'
+	// io.Copy fail and release the semaphore. The rejected capability was
+	// not consumed, so the same URL now succeeds.
+	c1.Close()
+	c2.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		res = env.do(t, http.MethodGet, p3, "", nil, -1)
+		body := readBody(t, res)
+		if res.StatusCode == http.StatusOK {
+			if body != string(content) {
+				t.Fatalf("downloaded %d bytes, want %d", len(body), len(content))
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("retry after slot release: HTTP %d, want 200", res.StatusCode)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// TestDownloadWriteDeadline checks that a client which never reads has its
+// stream cut at maxDownloadDuration and the artifact file removed by the
+// handler's deferred cleanup.
+func TestDownloadWriteDeadline(t *testing.T) {
+	old := maxDownloadDuration
+	maxDownloadDuration = 2 * time.Second
+	t.Cleanup(func() { maxDownloadDuration = old })
+
+	env := newTestEnv(t)
+	content := make([]byte, 4<<20)
+	ins, err := env.store.BeginDownload("alice", "org/app", "pull", content)
+	if err != nil {
+		t.Fatalf("BeginDownload: %v", err)
+	}
+	conn := rawGet(t, env.url, strings.TrimPrefix(ins.URL, env.url))
+	defer conn.Close()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for {
+		entries, err := os.ReadDir(env.store.Dir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) == 0 {
+			return // deadline fired, io.Copy failed, artifact removed
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("artifact not removed after the write deadline; entries: %v", entries)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }

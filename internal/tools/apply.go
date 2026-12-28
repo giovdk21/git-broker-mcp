@@ -45,6 +45,30 @@ const (
 	maxBinaryProgramBytes     = 100 << 20 // declared delta program size (memory defense)
 )
 
+// maxConcurrentApplies caps how many apply_commits retry sections may hold
+// buffered patches at once. CompleteUpload reads every patch of a call into
+// memory (up to maxTotalPatchBytes) before the per-repo lock is taken, so
+// without a global bound, parallel calls on different repos multiply peak
+// memory — the per-repo lock alone cannot help here.
+const maxConcurrentApplies = 2
+
+// applySem is the global semaphore bounding in-flight apply sections.
+var applySem = make(chan struct{}, maxConcurrentApplies)
+
+// acquireApplySlot takes one global apply slot, waiting until one frees or
+// the context is cancelled. The returned func releases the slot.
+func acquireApplySlot(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	select {
+	case applySem <- struct{}{}:
+		return func() { <-applySem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // ApplyCommitsInput is the input for the apply_commits tool. The first call
 // carries commit *metadata* only; the broker answers
 // upload_required with single-use upload URLs and an opaque request state;
@@ -118,6 +142,15 @@ func applyCommits(d *Deps, tokenID string) mcp.ToolHandlerFor[ApplyCommitsInput,
 		}
 
 		if in.RequestState != "" {
+			// Bound concurrent retry sections globally: CompleteUpload
+			// buffers every patch before the per-repo lock is taken (see
+			// applySem), so parallel calls on different repos would
+			// otherwise multiply peak memory.
+			release, err := acquireApplySlot(ctx)
+			if err != nil {
+				return nil, out, err
+			}
+			defer release()
 			// Retry step: verify the uploads, then apply. The stored
 			// pending request is authoritative for branch/base_sha/commits.
 			pend, patches, err := d.DataPlane.CompleteUpload(tokenID, repo.ID, in.RequestState)
