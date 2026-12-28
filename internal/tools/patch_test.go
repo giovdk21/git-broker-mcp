@@ -2,6 +2,9 @@ package tools
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -464,7 +467,7 @@ func TestCheckPatchSymlinkChains(t *testing.T) {
 	err := checkPatchSymlinkChains([]patchSection{
 		symlinkSec("link", "sub"),
 		modSec("link/evil.txt"),
-	})
+	}, false)
 	if err == nil || !strings.Contains(err.Error(), "beneath symlink") {
 		t.Errorf("write beneath created symlink accepted: %v", err)
 	}
@@ -473,7 +476,7 @@ func TestCheckPatchSymlinkChains(t *testing.T) {
 	err = checkPatchSymlinkChains([]patchSection{
 		symlinkSec("link", "sub"),
 		modSec("link"),
-	})
+	}, false)
 	if err == nil || !strings.Contains(err.Error(), "refusing to write through") {
 		t.Errorf("overwrite of created symlink accepted: %v", err)
 	}
@@ -482,22 +485,110 @@ func TestCheckPatchSymlinkChains(t *testing.T) {
 		symlinkSec("link", "sub"),
 		symlinkSec("link", "other"),
 		{oldPath: "link", isDelete: true, oldMode: modeSymlink, changed: true},
-	}); err != nil {
+	}, false); err != nil {
 		t.Errorf("symlink replace/delete rejected: %v", err)
 	}
 	// A symlink created by a LATER section does not affect earlier ones.
 	if err := checkPatchSymlinkChains([]patchSection{
 		modSec("link/evil.txt"),
 		symlinkSec("link", "sub"),
-	}); err != nil {
+	}, false); err != nil {
 		t.Errorf("later symlink affected earlier section: %v", err)
 	}
 	// Unrelated paths are fine.
 	if err := checkPatchSymlinkChains([]patchSection{
 		symlinkSec("link", "sub"),
 		modSec("other/file.txt"),
-	}); err != nil {
+	}, false); err != nil {
 		t.Errorf("unrelated paths rejected: %v", err)
+	}
+}
+
+// TestCheckPatchSymlinkChainsCaseFold checks case-folded matching for
+// case-insensitive filesystems: "D" and "d/f" are distinct strings but the
+// same names on disk, so the write beneath the created link must be
+// rejected when folding and accepted when not (case-sensitive filesystems
+// keep exact matching and legitimate case-distinct names).
+func TestCheckPatchSymlinkChainsCaseFold(t *testing.T) {
+	symlinkSec := func(path, target string) patchSection {
+		return patchSection{newPath: path, newMode: modeSymlink, newContent: []string{target}, changed: true}
+	}
+	modSec := func(path string) patchSection {
+		return patchSection{oldPath: path, newPath: path, newMode: modeFile, changed: true}
+	}
+	sections := []patchSection{
+		symlinkSec("D", "."),
+		modSec("d/f"),
+	}
+	if err := checkPatchSymlinkChains(sections, false); err != nil {
+		t.Errorf("exact matching rejected case-distinct names: %v", err)
+	}
+	if err := checkPatchSymlinkChains(sections, true); err == nil || !strings.Contains(err.Error(), "beneath symlink") {
+		t.Errorf("case-folded matching accepted a case-collided write beneath a link: %v", err)
+	}
+	// Writing at the link path itself, case-collided.
+	if err := checkPatchSymlinkChains([]patchSection{
+		symlinkSec("D", "."),
+		modSec("d"),
+	}, true); err == nil || !strings.Contains(err.Error(), "refusing to write through") {
+		t.Errorf("case-folded matching accepted a case-collided write-through: %v", err)
+	}
+}
+
+// TestWalkSymlinkTargetAbsolute checks the disk resolver's handling of
+// absolute symlink targets, which pre-existing worktree links can carry:
+// an absolute target outside the root is an escape and must be rejected,
+// while one inside the root resolves through and stays accepted.
+func TestWalkSymlinkTargetAbsolute(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges on Windows")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, "sub/file.txt", "f\n")
+	outside := string(filepath.Separator) + "broker-abs-outside"
+	if err := os.Symlink(outside, filepath.Join(root, "aliasOut")); err != nil {
+		t.Skipf("cannot create symlinks here: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(root, "sub"), filepath.Join(root, "aliasIn")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub", filepath.Join(root, "aliasRel")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := walkSymlinkTarget(root, root, "aliasOut/x", 0); err == nil {
+		t.Error("absolute target outside the root accepted")
+	}
+	pos, err := walkSymlinkTarget(root, root, "aliasIn/file.txt", 0)
+	if err != nil {
+		t.Fatalf("absolute target inside the root rejected: %v", err)
+	}
+	if want := filepath.Join(root, "sub", "file.txt"); pos != want {
+		t.Errorf("pos = %q, want %q", pos, want)
+	}
+	if _, err := walkSymlinkTarget(root, root, "aliasRel/file.txt", 0); err != nil {
+		t.Errorf("relative in-root traversal rejected: %v", err)
+	}
+}
+
+// TestFsCaseInsensitiveProbe checks the case-sensitivity probe cleans up
+// after itself. The returned value is environment-dependent and not
+// asserted here.
+func TestFsCaseInsensitiveProbe(t *testing.T) {
+	dir := t.TempDir()
+	_ = fsCaseInsensitive(dir)
+	matches, err := filepath.Glob(filepath.Join(dir, ".broker-case-probe-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(matches) != 0 {
+		t.Errorf("probe files left behind: %v", matches)
 	}
 }
 

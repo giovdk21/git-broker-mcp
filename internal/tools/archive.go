@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -319,6 +320,7 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64) ([]str
 	tr := tar.NewReader(gz)
 
 	var files []string
+	var symlinks []extractSymlink
 	var total int64
 	for {
 		hdr, err := tr.Next()
@@ -347,6 +349,13 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64) ([]str
 			continue // the "./" directory entry itself
 		}
 		if err := validateRepoPath(name); err != nil {
+			return fail(err)
+		}
+		// No entry may be created beneath a symlink an earlier entry
+		// placed: MkdirAll/OpenFile/os.Symlink resolve parents through
+		// such links, which would redirect the creation outside destDir
+		// even though the entry name itself is clean.
+		if err := checkExtractParents(destDir, name); err != nil {
 			return fail(err)
 		}
 		// Caps are checked from the header — in tar, hdr.Size IS the
@@ -403,6 +412,10 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64) ([]str
 			if err := validateSymlinkTarget(name, hdr.Linkname); err != nil {
 				return fail(&gitx.Error{Code: CodeInvalidArg, Message: err.Error()})
 			}
+			// Collected for the post-extraction re-validation below: the
+			// lexical check validates each target in isolation and cannot
+			// see compositions with the other links this archive creates.
+			symlinks = append(symlinks, extractSymlink{name: name, target: hdr.Linkname})
 			if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 				return fail(fmt.Errorf("mkdir for %q: %w", name, err))
 			}
@@ -423,8 +436,83 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64) ([]str
 		}
 		files = append(files, name)
 	}
+	// Re-validate every extracted symlink against the finished tree: each
+	// target must resolve on disk inside destDir, following the symlinks
+	// the archive itself created. Runs once extraction is complete, when no
+	// further entries can appear.
+	if err := checkExtractSymlinkTargets(destDir, symlinks); err != nil {
+		return fail(err)
+	}
 	if len(files) == 0 {
 		return fail(&gitx.Error{Code: CodeInvalidArg, Message: "archive contains no files"})
 	}
 	return files, nil
+}
+
+// extractSymlink is one symlink entry collected during extraction for the
+// post-extraction target re-validation.
+type extractSymlink struct {
+	name   string
+	target string
+}
+
+// checkExtractParents rejects an entry whose parent path crosses a symlink
+// created by an earlier entry of the same archive. destDir is created fresh
+// by the caller, so any symlink under it was placed by this archive, and git
+// trees never contain entries beneath a symlink path — legitimate archives
+// are unaffected. Each component is checked with Lstat (which does not
+// follow links), so the check also holds on case-insensitive filesystems,
+// where a later entry's name can collide with an earlier link's name.
+func checkExtractParents(destDir, name string) error {
+	dir := path.Dir(name)
+	if dir == "." {
+		return nil
+	}
+	cur := ""
+	for _, seg := range strings.Split(dir, "/") {
+		cur = path.Join(cur, seg)
+		fi, err := os.Lstat(filepath.Join(destDir, filepath.FromSlash(cur)))
+		if err != nil {
+			if os.IsNotExist(err) {
+				// Nothing can exist beneath a missing directory.
+				return nil
+			}
+			return fmt.Errorf("check parent of entry %q: %w", name, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("entry %q lies beneath symlink %q created by an earlier archive entry", name, cur)}
+		}
+	}
+	return nil
+}
+
+// checkExtractSymlinkTargets re-validates every extracted symlink against
+// the finished tree: its target must resolve on disk inside destDir,
+// following the symlinks the archive itself created. The per-entry lexical
+// check (validateSymlinkTarget) validates each target in isolation and
+// cannot see compositions — a chain of individually in-root links can
+// resolve outside the tree (e.g. dir/s -> ../../x stays lexical after
+// cleaning, then dir/l -> s/../../../evil cleans to "evil" but on disk
+// walks through s and climbs out). Running once extraction is complete,
+// a component missing on disk means the rest of the target resolves purely
+// textually (no further entries can appear beneath it).
+func checkExtractSymlinkTargets(destDir string, symlinks []extractSymlink) error {
+	if len(symlinks) == 0 {
+		return nil
+	}
+	root, err := filepath.EvalSymlinks(destDir)
+	if err != nil {
+		return fmt.Errorf("resolve extract dir: %w", err)
+	}
+	for _, sl := range symlinks {
+		start := filepath.Join(root, filepath.FromSlash(path.Dir(sl.name)))
+		pos, err := walkSymlinkTarget(root, start, sl.target, 0)
+		if err != nil {
+			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("symlink %q target %q does not stay inside the tree: %v", sl.name, sl.target, err)}
+		}
+		if !withinRoot(root, pos) {
+			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("symlink %q target %q resolves outside the tree", sl.name, sl.target)}
+		}
+	}
+	return nil
 }

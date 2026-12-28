@@ -301,7 +301,7 @@ func (d *Deps) runApply(ctx context.Context, repo repos.Repo, branch, baseSHA st
 	}
 
 	// Parse and harden every patch before applying any of them.
-	parsed, err := parseAllPatches(commits)
+	parsed, err := parseAllPatches(commits, fsCaseInsensitive(repo.Path))
 	if err != nil {
 		return out, err
 	}
@@ -317,7 +317,7 @@ func (d *Deps) runApply(ctx context.Context, repo repos.Repo, branch, baseSHA st
 	// file that made git apply fail — must survive).
 	addedPaths := newFilePaths(repo.Path, sections)
 
-	results, err := d.applyCommitList(ctx, repo, commits)
+	results, err := d.applyCommitList(ctx, repo, commits, parsed)
 	if err != nil {
 		// Roll back to base_sha on the fresh cleanup context. The mutex
 		// guarantees no interleaving and the tree was clean, so this
@@ -367,7 +367,7 @@ func (d *Deps) runBootstrap(ctx context.Context, repo repos.Repo, tokenID, branc
 	// Parse and harden every patch before mutating anything. Mode
 	// validation reads the host index and worktree, so it must run while
 	// they are still intact (before any restart below).
-	parsed, err := parseAllPatches(commits)
+	parsed, err := parseAllPatches(commits, fsCaseInsensitive(repo.Path))
 	if err != nil {
 		return out, err
 	}
@@ -451,7 +451,7 @@ func (d *Deps) runBootstrap(ctx context.Context, repo repos.Repo, tokenID, branc
 	// The apply itself mutates (commits land even when no checkout
 	// happened above), so arm the rollback from here on.
 	mutated = true
-	results, err := d.applyCommitList(ctx, repo, commits)
+	results, err := d.applyCommitList(ctx, repo, commits, parsed)
 	if err != nil {
 		return out, err
 	}
@@ -467,8 +467,10 @@ func (d *Deps) runBootstrap(ctx context.Context, repo repos.Repo, tokenID, branc
 
 // parseAllPatches parses and hardens every commit's patch up front,
 // including the cross-section symlink-chain check over the whole
-// submission (sections apply in order, across commits).
-func parseAllPatches(commits []commitWork) ([]*parsedPatch, error) {
+// submission (sections apply in order, across commits). foldCase selects
+// case-insensitive link-path matching for case-insensitive worktree
+// filesystems (fsCaseInsensitive).
+func parseAllPatches(commits []commitWork, foldCase bool) ([]*parsedPatch, error) {
 	parsed := make([]*parsedPatch, 0, len(commits))
 	for i, c := range commits {
 		pp, err := parsePatch(string(c.Patch))
@@ -486,7 +488,7 @@ func parseAllPatches(commits []commitWork) ([]*parsedPatch, error) {
 	if err := checkBinaryResultCaps(parsed); err != nil {
 		return nil, err
 	}
-	if err := checkPatchSymlinkChains(allSections(parsed)); err != nil {
+	if err := checkPatchSymlinkChains(allSections(parsed), foldCase); err != nil {
 		return nil, err
 	}
 	return parsed, nil
@@ -612,19 +614,40 @@ func allSections(parsed []*parsedPatch) []patchSection {
 // applyCommitList applies and commits each patch in order: a --check dry-run
 // first (structural validity + applicability, before any mutation), then the
 // real apply --index, then a commit under the host identity with fresh
-// timestamps. Returns the per-commit host shas.
-func (d *Deps) applyCommitList(ctx context.Context, repo repos.Repo, commits []commitWork) ([]ApplyCommitResult, error) {
+// timestamps. After every apply — before the commit — every symlink the
+// submission has created so far is re-validated against the worktree as git
+// just wrote it (checkCreatedSymlinkTargets), so no committed state ever
+// contains a link whose target resolves outside the repo; on failure the
+// caller rolls back. Returns the per-commit host shas.
+func (d *Deps) applyCommitList(ctx context.Context, repo repos.Repo, commits []commitWork, parsed []*parsedPatch) ([]ApplyCommitResult, error) {
 	// Resolve the commit identity once per call, under the repo lock:
 	// repo-local user.name/user.email win (e.g. set via set_repo_identity),
 	// unset fields are pinned to the configured host identity.
 	idArgs := d.identityArgs(ctx, repo)
 	results := make([]ApplyCommitResult, 0, len(commits))
+	if len(parsed) != len(commits) {
+		return nil, fmt.Errorf("applyCommitList: %d commits but %d parsed patches", len(commits), len(parsed))
+	}
+	// Repo-relative paths of the symlinks the submission has created so
+	// far. Re-validated after every apply: a link that is harmless alone
+	// can resolve outside the repo once combined with links created by
+	// earlier or later sections, and a later section can redirect an
+	// earlier link's target.
+	createdLinks := map[string]struct{}{}
 	for i, c := range commits {
 		if _, err := d.gitStdin(ctx, repo, c.Patch, d.disarmArgs("apply", "--check", "--index")...); err != nil {
 			return nil, commitFailError(i, c.Message, "dry-run", err)
 		}
 		if _, err := d.gitStdin(ctx, repo, c.Patch, d.disarmArgs("apply", "--index")...); err != nil {
 			return nil, commitFailError(i, c.Message, "apply", err)
+		}
+		for _, sec := range parsed[i].sections {
+			if sec.newMode == modeSymlink && sec.newPath != "" {
+				createdLinks[sec.newPath] = struct{}{}
+			}
+		}
+		if err := checkCreatedSymlinkTargets(repo.Path, createdLinks); err != nil {
+			return nil, commitFailError(i, c.Message, "symlink-target-check", err)
 		}
 		// The executor environment carries no GIT_AUTHOR_DATE /
 		// GIT_COMMITTER_DATE, so git stamps fresh timestamps. Identity

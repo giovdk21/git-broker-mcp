@@ -719,18 +719,32 @@ func validateSymlinkTarget(linkPath, target string) error {
 // cannot see symlinks the patch itself creates. Sections are examined in
 // application order across all commits of the submission. Replacing the
 // link with a new symlink or deleting it is safe and allowed.
-func checkPatchSymlinkChains(sections []patchSection) error {
-	created := map[string]bool{} // link path -> created by an earlier section
+//
+// Matching folds case when foldCase is set: on filesystems that treat names
+// case-insensitively, a section creating "D" and a later section writing
+// "d/f" collide on disk even though the strings differ, and the write would
+// resolve through the redirected parent. foldCase comes from probing the
+// worktree filesystem (fsCaseInsensitive), so case-sensitive filesystems
+// keep exact matching and legitimate case-distinct names stay accepted.
+func checkPatchSymlinkChains(sections []patchSection, foldCase bool) error {
+	norm := func(p string) string {
+		if foldCase {
+			return strings.ToLower(p)
+		}
+		return p
+	}
+	created := map[string]string{} // normalized link path -> as-written path
 	for i, sec := range sections {
 		for _, p := range []string{sec.oldPath, sec.newPath} {
 			if p == "" {
 				continue
 			}
-			for link := range created {
-				if strings.HasPrefix(p, link+"/") {
-					return invalidPatch(fmt.Sprintf("section %d: path %q lies beneath symlink %q created earlier in the same submission", i+1, p, link))
+			np := norm(p)
+			for link, orig := range created {
+				if strings.HasPrefix(np, link+"/") {
+					return invalidPatch(fmt.Sprintf("section %d: path %q lies beneath symlink %q created earlier in the same submission", i+1, p, orig))
 				}
-				if p == link {
+				if np == link {
 					replaces := sec.newMode == modeSymlink && p == sec.newPath
 					deletes := sec.isDelete && p == sec.oldPath
 					if !replaces && !deletes {
@@ -740,10 +754,27 @@ func checkPatchSymlinkChains(sections []patchSection) error {
 			}
 		}
 		if sec.newMode == modeSymlink && sec.newPath != "" {
-			created[sec.newPath] = true
+			created[norm(sec.newPath)] = sec.newPath
 		}
 	}
 	return nil
+}
+
+// fsCaseInsensitive reports whether dir's filesystem matches file names
+// case-insensitively, probed with a temporary file that is removed again.
+// When the probe itself fails (permissions, a leftover name collision) it
+// fails closed and reports true, keeping chain matching strict.
+func fsCaseInsensitive(dir string) bool {
+	name := fmt.Sprintf(".broker-case-probe-%d", os.Getpid())
+	probe := filepath.Join(dir, name+"-Aa")
+	f, err := os.OpenFile(probe, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return true
+	}
+	f.Close()
+	defer os.Remove(probe)
+	_, err = os.Stat(filepath.Join(dir, name+"-aA"))
+	return err == nil
 }
 
 // checkWorktreeChains verifies, against the current host worktree, that no
@@ -801,4 +832,125 @@ func checkOneChain(root, repoPath, rel string, written bool) error {
 // withinRoot reports whether p is root or inside it.
 func withinRoot(root, p string) bool {
 	return p == root || strings.HasPrefix(p, root+string(filepath.Separator))
+}
+
+// walkSymlinkTarget resolves target (slash-separated, relative to startDir)
+// on disk, following symlinks, and returns the final absolute position. The
+// walk fails as soon as it leaves root. Components missing on disk are
+// appended textually — past a missing component the link is dangling on
+// disk anyway, and the lexical pre-check already confines that remainder.
+// depth bounds symlink following against cycles. Shared by the archive
+// extraction re-validation (archive.go) and the post-apply created-link
+// check (checkCreatedSymlinkTargets).
+func walkSymlinkTarget(root, startDir, target string, depth int) (string, error) {
+	if depth > 40 {
+		return "", fmt.Errorf("too many levels of symlinks")
+	}
+	cur := startDir
+	for _, c := range strings.Split(target, "/") {
+		switch c {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+		default:
+			next := filepath.Join(cur, c)
+			fi, err := os.Lstat(next)
+			if err != nil {
+				if os.IsNotExist(err) {
+					cur = next
+					break
+				}
+				return "", err
+			}
+			if fi.Mode()&os.ModeSymlink != 0 {
+				t2, err := os.Readlink(next)
+				if err != nil {
+					return "", err
+				}
+				res, err := walkJumpTarget(root, next, t2, depth+1)
+				if err != nil {
+					return "", err
+				}
+				cur = res
+				break
+			}
+			cur = next
+		}
+		if !withinRoot(root, cur) {
+			return "", fmt.Errorf("resolves outside the root at component %q", c)
+		}
+	}
+	return cur, nil
+}
+
+// walkJumpTarget resolves one symlink hop: the link at linkPath (absolute)
+// points at target (raw Readlink text). Relative targets resolve from the
+// link's directory. Absolute targets must land inside root: one outside root
+// is an escape and is rejected outright, while one inside root is re-walked
+// from the root so symlinks along it are still followed. depth is already
+// incremented by the caller and bounds hop chains against cycles.
+func walkJumpTarget(root, linkPath, target string, depth int) (string, error) {
+	t := filepath.FromSlash(filepath.ToSlash(target))
+	if filepath.IsAbs(t) {
+		abs := filepath.Clean(t)
+		if !withinRoot(root, abs) {
+			return "", fmt.Errorf("absolute target %q leaves the root", target)
+		}
+		rel, err := filepath.Rel(root, abs)
+		if err != nil {
+			return "", err
+		}
+		return walkSymlinkTarget(root, root, filepath.ToSlash(rel), depth)
+	}
+	return walkSymlinkTarget(root, filepath.Dir(linkPath), filepath.ToSlash(target), depth)
+}
+
+// checkCreatedSymlinkTargets verifies, against the current worktree, that
+// every symlink the submission has created so far (paths in links) resolves
+// on disk inside the repo. It runs after each commit's apply, before the
+// commit, so no committed state ever contains an escaping link; callers roll
+// back on failure. The per-section lexical check (validateSymlinkTarget)
+// validates each target in isolation and cannot see compositions — a chain
+// of individually in-root links can resolve outside the worktree (e.g.
+// dir/s -> ../../x cleans to "x", then dir/l -> s/../../../evil cleans to
+// "evil" but on disk walks through s and climbs out) — and the pre-apply
+// chain checks cannot see links the submission itself creates. The link's
+// parent is resolved on disk (EvalSymlinks), so a link that landed at a
+// redirected location — through an earlier link or a case-colliding name on
+// a case-insensitive filesystem — is validated where it actually lives.
+func checkCreatedSymlinkTargets(repoPath string, links map[string]struct{}) error {
+	if len(links) == 0 {
+		return nil
+	}
+	root, err := filepath.EvalSymlinks(repoPath)
+	if err != nil {
+		return fmt.Errorf("resolve repo path: %w", err)
+	}
+	for p := range links {
+		full := filepath.Join(repoPath, filepath.FromSlash(p))
+		fi, err := os.Lstat(full)
+		if err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			continue // deleted or replaced by a later section
+		}
+		parent, err := filepath.EvalSymlinks(filepath.Dir(full))
+		if err != nil {
+			return invalidPatch(fmt.Sprintf("symlink %q: cannot resolve its parent directory: %v", p, err))
+		}
+		if !withinRoot(root, parent) {
+			return invalidPatch(fmt.Sprintf("symlink %q was created outside the worktree through a redirected parent", p))
+		}
+		target, err := os.Readlink(full)
+		if err != nil {
+			return invalidPatch(fmt.Sprintf("symlink %q: %v", p, err))
+		}
+		pos, err := walkSymlinkTarget(root, parent, filepath.ToSlash(target), 0)
+		if err != nil {
+			return invalidPatch(fmt.Sprintf("symlink %q target %q does not stay inside the worktree: %v", p, target, err))
+		}
+		if !withinRoot(root, pos) {
+			return invalidPatch(fmt.Sprintf("symlink %q target %q resolves outside the worktree", p, target))
+		}
+	}
+	return nil
 }

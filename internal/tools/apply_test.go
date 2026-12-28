@@ -627,8 +627,231 @@ func TestApplyCommitsSymlinkRoundTrip(t *testing.T) {
 	}
 }
 
-// TestApplyCommitsUploadIntegrity checks the data-plane guarantees around
-// the apply flow: digest mismatch, missing upload, replayed request state.
+// TestApplyCommitsRejectsComposedSymlinkEscape checks the post-apply
+// created-link re-validation: each link below passes the lexical target
+// check in isolation (d/e/s -> ../../x cleans to "x"; d/e/l ->
+// s/../../../escaped cleans to "escaped") and no section writes beneath a
+// created link, but on disk l's target walks through s and climbs out of
+// the worktree. The links are spread over two commits to exercise the
+// cumulative re-validation: commit 1 alone is harmless and lands, commit 2
+// completes the escape and must roll the whole call back.
+func TestApplyCommitsRejectsComposedSymlinkEscape(t *testing.T) {
+	integrationTest(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges on Windows")
+	}
+	root := t.TempDir()
+	host := hostRepo(t, root)
+	d, _, env := newWriteDeps(t, root, writerTokens())
+	client := clientClone(t, host)
+
+	base := gitOut(t, host, "rev-parse", "HEAD")
+
+	// Commit 1: a link whose target stays inside the worktree on its own.
+	if err := os.MkdirAll(filepath.Join(client, "d", "e"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, client, "x", "x\n")
+	if err := os.Symlink("../../x", filepath.Join(client, "d", "e", "s")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, client, "add in-root link")
+	sha1 := gitOut(t, client, "rev-parse", "HEAD")
+
+	// Commit 2: a second link whose target composes with the first to
+	// escape the worktree.
+	if err := os.Symlink("s/../../../escaped", filepath.Join(client, "d", "e", "l")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, client, "add composed link")
+	sha2 := gitOut(t, client, "rev-parse", "HEAD")
+
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+		[]string{"add in-root link", "add composed link"},
+		[][]byte{[]byte(formatPatch(t, client, sha1)), []byte(formatPatch(t, client, sha2))})
+	if err == nil {
+		t.Fatal("apply succeeded, want rejection of the composed symlink escape")
+	}
+	if !strings.Contains(err.Error(), "does not stay inside the worktree") {
+		t.Errorf("err = %v, want it to mention the composed target escaping the worktree", err)
+	}
+	// Host untouched: the whole call rolls back, including commit 1.
+	if got := gitOut(t, host, "rev-parse", "HEAD"); got != base {
+		t.Errorf("host HEAD = %s, want %s", got, base)
+	}
+	if status := gitOut(t, host, "status", "--porcelain"); status != "" {
+		t.Errorf("host status not clean: %q", status)
+	}
+	for _, p := range []string{"d/e/s", "d/e/l", "x"} {
+		if _, err := os.Lstat(filepath.Join(host, filepath.FromSlash(p))); !os.IsNotExist(err) {
+			t.Errorf("host %s exists after rollback: %v", p, err)
+		}
+	}
+}
+
+// TestApplyCommitsAllowsInRootSymlinkChains checks the post-apply
+// re-validation does not over-reject: a target may traverse another
+// in-root symlink created by the same submission, and a dangling target
+// (first component absent from the tree) is fine.
+func TestApplyCommitsAllowsInRootSymlinkChains(t *testing.T) {
+	integrationTest(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges on Windows")
+	}
+	root := t.TempDir()
+	host := hostRepo(t, root)
+	d, _, env := newWriteDeps(t, root, writerTokens())
+	client := clientClone(t, host)
+
+	base := gitOut(t, host, "rev-parse", "HEAD")
+	if err := os.MkdirAll(filepath.Join(client, "realdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, client, "realdir/file.txt", "f\n")
+	for link, target := range map[string]string{
+		"sub":      "realdir",
+		"link2":    "sub/file.txt",
+		"dangling": "nothere/file.txt",
+	} {
+		if err := os.Symlink(target, filepath.Join(client, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitAll(t, client, "add in-root link chain")
+	sha := gitOut(t, client, "rev-parse", "HEAD")
+
+	out, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+		[]string{"add in-root link chain"}, [][]byte{[]byte(formatPatch(t, client, sha))})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	for link, want := range map[string]string{"sub": "realdir", "link2": "sub/file.txt", "dangling": "nothere/file.txt"} {
+		got, err := os.Readlink(filepath.Join(host, link))
+		if err != nil {
+			t.Errorf("host %s is not a symlink: %v", link, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("host %s target = %q, want %q", link, got, want)
+		}
+	}
+	if out.TreeSHA != gitOut(t, client, "rev-parse", "HEAD^{tree}") {
+		t.Errorf("tree mismatch")
+	}
+}
+
+// TestApplyCommitsRejectsAbsoluteTargetTraversal checks the post-apply
+// created-link re-validation against pre-existing worktree symlinks: the
+// host carries an operator-placed symlink whose target is absolute and
+// outside the repo, and the submission creates a link whose target
+// traverses it. Lexically the new target stays inside the repo; on disk it
+// resolves outside, so the apply must be rejected and rolled back.
+func TestApplyCommitsRejectsAbsoluteTargetTraversal(t *testing.T) {
+	integrationTest(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges on Windows")
+	}
+	root := t.TempDir()
+	host := hostRepo(t, root)
+	d, _, env := newWriteDeps(t, root, writerTokens())
+
+	outside := string(filepath.Separator) + "etc"
+	if err := os.Symlink(outside, filepath.Join(host, "alias")); err != nil {
+		t.Skipf("cannot create symlinks here: %v", err)
+	}
+	commitAll(t, host, "operator link")
+	base := gitOut(t, host, "rev-parse", "HEAD")
+
+	client := clientClone(t, host)
+	if err := os.Symlink("alias/passwd", filepath.Join(client, "l")); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, client, "add traversing link")
+	sha := gitOut(t, client, "rev-parse", "HEAD")
+
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+		[]string{"add traversing link"}, [][]byte{[]byte(formatPatch(t, client, sha))})
+	if err == nil {
+		t.Fatal("apply succeeded, want rejection of the absolute-target traversal")
+	}
+	if !strings.Contains(err.Error(), "does not stay inside the worktree") {
+		t.Errorf("err = %v, want it to mention the target leaving the worktree", err)
+	}
+	if got := gitOut(t, host, "rev-parse", "HEAD"); got != base {
+		t.Errorf("host HEAD = %s, want %s", got, base)
+	}
+	if status := gitOut(t, host, "status", "--porcelain"); status != "" {
+		t.Errorf("host status not clean: %q", status)
+	}
+	if _, err := os.Lstat(filepath.Join(host, "l")); !os.IsNotExist(err) {
+		t.Errorf("host l exists after rollback: %v", err)
+	}
+}
+
+// TestApplyCommitsRejectsCaseCollidedSymlinkChain checks the pre-apply
+// chain check on case-insensitive filesystems: the hand-crafted submission
+// creates a symlink "D" and then writes "d/f" and "f/evil", which collide
+// with it on disk and would redirect the write outside the worktree. The
+// patch is hand-crafted because a client on the same case-insensitive
+// filesystem cannot produce the colliding names with real git. Skips on
+// case-sensitive filesystems, where the names are distinct on disk and the
+// submission is inert.
+func TestApplyCommitsRejectsCaseCollidedSymlinkChain(t *testing.T) {
+	integrationTest(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation needs privileges on Windows")
+	}
+	root := t.TempDir()
+	host := hostRepo(t, root)
+	if !fsCaseInsensitive(host) {
+		t.Skip("case-sensitive filesystem: the colliding names are distinct on disk")
+	}
+	d, _, env := newWriteDeps(t, root, writerTokens())
+	base := gitOut(t, host, "rev-parse", "HEAD")
+
+	patch := "diff --git a/D b/D\n" +
+		"new file mode 120000\n" +
+		"index 0000000..3b18e51\n" +
+		"--- /dev/null\n" +
+		"+++ b/D\n" +
+		"@@ -0,0 +1 @@\n" +
+		"+.\n" +
+		"\\ No newline at end of file\n" +
+		"diff --git a/d/f b/d/f\n" +
+		"new file mode 120000\n" +
+		"index 0000000..3b18e51\n" +
+		"--- /dev/null\n" +
+		"+++ b/d/f\n" +
+		"@@ -0,0 +1 @@\n" +
+		"+../x\n" +
+		"\\ No newline at end of file\n" +
+		"diff --git a/f/evil b/f/evil\n" +
+		"new file mode 100644\n" +
+		"index 0000000..3b18e51\n" +
+		"--- /dev/null\n" +
+		"+++ b/f/evil\n" +
+		"@@ -0,0 +1 @@\n" +
+		"+pwned\n"
+
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+		[]string{"case collision"}, [][]byte{[]byte(patch)})
+	if err == nil {
+		t.Fatal("apply succeeded, want rejection of the case-collided chain")
+	}
+	if !strings.Contains(err.Error(), "beneath symlink") {
+		t.Errorf("err = %v, want it to mention the case-collided chain", err)
+	}
+	// The redirected write must not have landed outside the worktree.
+	if _, err := os.Stat(filepath.Join(filepath.Dir(host), "x", "evil")); !os.IsNotExist(err) {
+		t.Errorf("escaped file exists outside the worktree: %v", err)
+	}
+	if got := gitOut(t, host, "rev-parse", "HEAD"); got != base {
+		t.Errorf("host HEAD = %s, want %s", got, base)
+	}
+	if status := gitOut(t, host, "status", "--porcelain"); status != "" {
+		t.Errorf("host status not clean: %q", status)
+	}
+}
 func TestApplyCommitsUploadIntegrity(t *testing.T) {
 	integrationTest(t)
 	root := t.TempDir()
@@ -1034,7 +1257,7 @@ func TestParseAllPatchesBinaryCaps(t *testing.T) {
 		return b.String()
 	}
 	run := func(patch string) error {
-		_, err := parseAllPatches([]commitWork{{Message: "m", Patch: []byte(patch)}})
+		_, err := parseAllPatches([]commitWork{{Message: "m", Patch: []byte(patch)}}, false)
 		return err
 	}
 	wantCode := func(err error, code string) bool {
@@ -1077,7 +1300,7 @@ func TestParseAllPatchesBinaryCaps(t *testing.T) {
 	}
 
 	// A legit small delta passes and reports the extracted sizes.
-	parsed, err := parseAllPatches([]commitWork{{Message: "m", Patch: []byte(deltaPatch("small.bin", 0, 4096))}})
+	parsed, err := parseAllPatches([]commitWork{{Message: "m", Patch: []byte(deltaPatch("small.bin", 0, 4096))}}, false)
 	if err != nil {
 		t.Fatalf("legit delta: %v", err)
 	}

@@ -188,6 +188,71 @@ func TestExtractArchiveRejectsEscapingSymlinks(t *testing.T) {
 	}
 }
 
+// TestExtractArchiveRejectsSymlinkParentChain checks that no entry is created
+// beneath a symlink placed by an earlier entry: MkdirAll/OpenFile resolve
+// parents through such links, redirecting the creation outside destDir. Every
+// target below passes the lexical check (each cleans to "." from its lexical
+// parent), but on disk each link redirects one level higher, so the file
+// entry would land two folders above dest.
+func TestExtractArchiveRejectsSymlinkParentChain(t *testing.T) {
+	archive := buildTarGz(t, []tarEntry{
+		{name: "l0", typeflag: tar.TypeSymlink, linkname: ".", mode: 0o777},
+		{name: "l1", typeflag: tar.TypeSymlink, linkname: "l0/..", mode: 0o777},
+		{name: "l2", typeflag: tar.TypeSymlink, linkname: "l1/..", mode: 0o777},
+		{name: "l2/escaped.txt", body: "pwned", mode: 0o644},
+	})
+	dest := filepath.Join(t.TempDir(), "out")
+	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err == nil {
+		t.Fatal("expected rejection of an entry beneath an earlier symlink")
+	}
+	// The escaped file must not exist two levels above dest. (On Windows
+	// without symlink privilege the links degrade to regular files and the
+	// extraction fails at MkdirAll instead — rejected either way.)
+	escaped := filepath.Join(filepath.Dir(filepath.Dir(dest)), "escaped.txt")
+	if _, err := os.Stat(escaped); !os.IsNotExist(err) {
+		t.Errorf("escaped.txt exists outside dest: %v", err)
+	}
+}
+
+// TestExtractArchiveRejectsComposedSymlinkEscape checks the post-extraction
+// target re-validation: each link below passes the lexical check in isolation
+// (dir/s -> ../../x cleans to "x"; dir/l -> s/../../../escaped cleans to
+// "escaped"), and no entry lies beneath a link, but on disk l's target walks
+// through s and climbs out of the tree. Requires real symlinks.
+func TestExtractArchiveRejectsComposedSymlinkEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires symlink creation privilege, which Windows lacks without developer mode")
+	}
+	archive := buildTarGz(t, []tarEntry{
+		{name: "d", typeflag: tar.TypeDir, mode: 0o755},
+		{name: "d/e", typeflag: tar.TypeDir, mode: 0o755},
+		{name: "x", body: "x", mode: 0o644},
+		{name: "d/e/s", typeflag: tar.TypeSymlink, linkname: "../../x", mode: 0o777},
+		{name: "d/e/l", typeflag: tar.TypeSymlink, linkname: "s/../../../escaped", mode: 0o777},
+	})
+	dest := filepath.Join(t.TempDir(), "out")
+	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err == nil {
+		t.Fatal("expected rejection of a composed symlink escape")
+	}
+}
+
+// TestExtractArchiveAllowsInRootSymlinkChains checks the re-validation does
+// not over-reject: a target may traverse another in-root symlink, and a
+// dangling target (its first component missing from the tree) is fine.
+func TestExtractArchiveAllowsInRootSymlinkChains(t *testing.T) {
+	archive := buildTarGz(t, []tarEntry{
+		{name: "realdir", typeflag: tar.TypeDir, mode: 0o755},
+		{name: "realdir/file.txt", body: "f", mode: 0o644},
+		{name: "sub", typeflag: tar.TypeSymlink, linkname: "realdir", mode: 0o777},
+		{name: "link2", typeflag: tar.TypeSymlink, linkname: "sub/file.txt", mode: 0o777},
+		{name: "dangling", typeflag: tar.TypeSymlink, linkname: "nothere/file.txt", mode: 0o777},
+	})
+	dest := filepath.Join(t.TempDir(), "out")
+	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err != nil {
+		t.Errorf("in-root symlink chains rejected: %v", err)
+	}
+}
+
 // TestExtractArchiveCaps checks the expanded-size caps: per-file and total,
 // enforced from the tar header sizes before writing.
 func TestExtractArchiveCaps(t *testing.T) {
