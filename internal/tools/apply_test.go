@@ -1317,3 +1317,74 @@ func TestParseAllPatchesBinaryCaps(t *testing.T) {
 		t.Errorf("Binary files section: err = %v, want invalid_argument", err)
 	}
 }
+
+// TestRemoveAddedFilesStaysInsideRepo checks that rollback deletion never
+// reaches outside the repository through a worktree symlink, while ordinary
+// in-repo removals — including through symlinks that stay inside the repo —
+// still happen.
+func TestRemoveAddedFilesStaysInsideRepo(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires additional privileges on Windows")
+	}
+	root := t.TempDir()
+	repo := filepath.Join(root, "repo")
+	outside := filepath.Join(root, "outside")
+	if err := os.MkdirAll(filepath.Join(repo, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, outside, "victim.txt", "precious\n")
+	writeFile(t, repo, "sub/inside.txt", "inside\n")
+	writeFile(t, repo, "sub/via-link.txt", "via link\n")
+	writeFile(t, repo, "top.txt", "top\n")
+	if err := os.Symlink(outside, filepath.Join(repo, "link-out")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("sub", filepath.Join(repo, "link-in")); err != nil {
+		t.Fatal(err)
+	}
+
+	var errs []string
+	removeAddedFiles(repo, []string{
+		"link-out/victim.txt",  // parent resolves outside the repo: refuse
+		"sub/inside.txt",       // ordinary in-repo removal
+		"link-in/via-link.txt", // through a symlink that stays inside: allowed
+		"top.txt",
+		"missing.txt", // never created: fine
+	}, &errs)
+
+	// The outside file survives and the refusal is reported.
+	if data, err := os.ReadFile(filepath.Join(outside, "victim.txt")); err != nil || string(data) != "precious\n" {
+		t.Errorf("outside victim.txt = %q, %v; want it to survive", data, err)
+	}
+	if len(errs) != 1 || !strings.Contains(errs[0], "outside the repository") {
+		t.Errorf("errs = %v, want exactly one refusal naming the outside path", errs)
+	}
+	// The in-repo removals happened.
+	for _, p := range []string{"sub/inside.txt", "sub/via-link.txt", "top.txt"} {
+		if _, err := os.Stat(filepath.Join(repo, filepath.FromSlash(p))); !os.IsNotExist(err) {
+			t.Errorf("%s should have been removed", p)
+		}
+	}
+}
+
+// TestMissingPathsFiltersExisting checks the rollback removal-set filter:
+// paths that already exist on disk are excluded, missing ones are kept.
+func TestMissingPathsFiltersExisting(t *testing.T) {
+	repo := t.TempDir()
+	writeFile(t, repo, "exists.txt", "old\n")
+	writeFile(t, repo, "dir/nested.txt", "nested\n")
+	got := missingPaths(repo, []string{"exists.txt", "dir/nested.txt", "new.txt", "dir/new.txt"})
+	want := []string{"new.txt", "dir/new.txt"}
+	if len(got) != len(want) {
+		t.Fatalf("missingPaths = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("missingPaths = %v, want %v", got, want)
+			break
+		}
+	}
+}

@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -161,8 +162,12 @@ func (d *Deps) finishArchiveImport(ctx context.Context, repo repos.Repo, tokenID
 // commit, under the same guards runBootstrap applies to patch replays: a
 // non-empty repo is refused unless allowNonempty is set, in which case all
 // existing refs are snapshotted to backup refs first (audited loudly) and
-// the branch is restarted from empty. Any failure after the first mutation
-// rolls back through rollbackBootstrap.
+// the branch is restarted from empty. Imports whose paths collide with
+// pre-existing ignored files are refused before any mutation
+// (checkImportCollisions): the import stages with add -f and resets the
+// worktree from the import commit, so a collision would overwrite the
+// operator's file on success and delete it on rollback. Any failure after
+// the first mutation rolls back through rollbackBootstrap.
 func (d *Deps) runArchiveBootstrap(ctx context.Context, repo repos.Repo, tokenID, branch, message string, allowNonempty bool, extractDir string, files []string, out BootstrapImportOutput) (BootstrapImportOutput, error) {
 	out.Branch = branch
 
@@ -178,6 +183,12 @@ func (d *Deps) runArchiveBootstrap(ctx context.Context, repo repos.Repo, tokenID
 		}
 	}
 
+	// Refuse imports whose paths collide with pre-existing ignored files,
+	// before any mutation (see checkImportCollisions).
+	if err := d.checkImportCollisions(ctx, repo, files); err != nil {
+		return out, err
+	}
+
 	// Snapshot the pre-import state for rollback.
 	origSymref := d.currentSymref(ctx, repo) // full ref; "" when detached
 	origSHA, origErr := d.resolveBranch(ctx, repo, branch)
@@ -189,6 +200,13 @@ func (d *Deps) runArchiveBootstrap(ctx context.Context, repo repos.Repo, tokenID
 		}
 	}
 
+	// Files the archive adds that do not exist on the host yet: exactly
+	// the set a rollback may delete. Pre-existing files — e.g. an ignored
+	// operator file the clean-tree check cannot see — must survive a
+	// rollback. Computed before any mutation, while the original worktree
+	// is still intact (the override restart below empties it).
+	addedPaths := missingPaths(repo.Path, files)
+
 	// Rollback runs on a fresh context (the original may be canceled — the
 	// reason rollback is needed) and is armed only once mutation starts.
 	cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 2*d.Git.Timeout)
@@ -197,7 +215,7 @@ func (d *Deps) runArchiveBootstrap(ctx context.Context, repo repos.Repo, tokenID
 	ok := false
 	defer func() {
 		if mutated && !ok {
-			d.rollbackBootstrap(cleanupCtx, repo, branch, origSymref, origDetachedSHA, origExisted, origSHA, hadCommits, files)
+			d.rollbackBootstrap(cleanupCtx, repo, branch, origSymref, origDetachedSHA, origExisted, origSHA, hadCommits, addedPaths)
 		}
 	}()
 
@@ -289,6 +307,88 @@ func (d *Deps) runArchiveBootstrap(ctx context.Context, repo repos.Repo, tokenID
 	out.TreeSHA = trimLine(treeRes.Stdout)
 	out.Files = len(files)
 	return out, nil
+}
+
+// checkImportCollisions refuses an archive import whose entries collide with
+// pre-existing ignored files in the host worktree, before any mutation. The
+// import stages the whole archive with `add -f` (ignore rules bypassed) and
+// later resets the worktree from the import commit, so a colliding path would
+// overwrite the operator's ignored file on success — and a failed import's
+// rollback would delete it: reset --hard removes worktree files that are
+// staged but absent from the original commit. Ignored files are invisible to
+// the clean-tree check, so they need their own guard, mirroring the
+// checkIgnoredOverwrite protection of checkouts. Matching folds case on
+// case-insensitive filesystems (fsCaseInsensitive), where names differing
+// only in case collide on disk, and checks both directions: an archive entry
+// at or beneath an ignored path, and an ignored path beneath an archive entry
+// (the import would replace the directory holding it with a file or symlink).
+func (d *Deps) checkImportCollisions(ctx context.Context, repo repos.Repo, files []string) error {
+	sres, err := d.git(ctx, repo, "status", "--porcelain", "-z", "--ignored")
+	if err != nil {
+		return err
+	}
+	fold := fsCaseInsensitive(repo.Path)
+	norm := func(p string) string {
+		p = strings.TrimSuffix(p, "/")
+		if fold {
+			p = strings.ToLower(p)
+		}
+		return p
+	}
+	imported := make(map[string]struct{}, len(files))
+	for _, f := range files {
+		imported[norm(f)] = struct{}{}
+	}
+	ignored := make(map[string]string) // normalized path → as reported by git
+	for _, rec := range strings.Split(sres.Stdout, "\x00") {
+		if !strings.HasPrefix(rec, "!! ") {
+			continue
+		}
+		p := rec[len("!! "):]
+		ignored[norm(p)] = p
+	}
+	hits := make(map[string]string) // normalized ignored path → as reported
+	for f := range imported {
+		if _, ok := ignored[f]; ok {
+			hits[f] = ignored[f]
+		}
+		for _, a := range pathAncestors(f) {
+			if rep, ok := ignored[a]; ok {
+				hits[a] = rep
+				break
+			}
+		}
+	}
+	for p, rep := range ignored {
+		for _, a := range pathAncestors(p) {
+			if _, ok := imported[a]; ok {
+				hits[p] = rep
+				break
+			}
+		}
+	}
+	if len(hits) == 0 {
+		return nil
+	}
+	list := make([]string, 0, len(hits))
+	for _, rep := range hits {
+		list = append(list, rep)
+	}
+	sort.Strings(list)
+	return &gitx.Error{
+		Code:    CodeHostDirty,
+		Message: fmt.Sprintf("import would overwrite %d ignored file(s) (e.g. %q); move or remove them first", len(list), list[0]),
+	}
+}
+
+// pathAncestors returns the proper ancestor directories of a slash-separated
+// repo-relative path, nearest first ("a/b/c" → "a/b", "a").
+func pathAncestors(p string) []string {
+	var out []string
+	for i := strings.LastIndex(p, "/"); i > 0; i = strings.LastIndex(p[:i], "/") {
+		out = append(out, p[:i])
+	}
+	return out
 }
 
 // extractArchive streams the tar.gz at archivePath into destDir (created by

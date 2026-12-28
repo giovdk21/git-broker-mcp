@@ -794,13 +794,28 @@ func (d *Deps) rollbackApply(ctx context.Context, repo repos.Repo, baseSHA strin
 // ignored operator file that made git apply fail) are excluded so rollback
 // never destroys them.
 func newFilePaths(repoPath string, sections []patchSection) []string {
-	var out []string
+	var paths []string
 	for _, sec := range sections {
 		if !sec.isNew || sec.newPath == "" {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(repoPath, filepath.FromSlash(sec.newPath))); err != nil {
-			out = append(out, sec.newPath)
+		paths = append(paths, sec.newPath)
+	}
+	return missingPaths(repoPath, paths)
+}
+
+// missingPaths filters repo-relative paths to those that do not exist on
+// disk yet — exactly the set a rollback may delete. The check is a plain
+// Lstat, which follows symlinks in the parent chain: a path that resolves
+// to an existing file through a worktree symlink counts as pre-existing and
+// stays out of the removal set. Any stat error (not only not-exist) keeps
+// the path in the set; the removal itself then fails loudly for a path that
+// cannot be stated.
+func missingPaths(repoPath string, paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if _, err := os.Lstat(filepath.Join(repoPath, filepath.FromSlash(p))); err != nil {
+			out = append(out, p)
 		}
 	}
 	return out
@@ -810,10 +825,31 @@ func newFilePaths(repoPath string, sections []patchSection) []string {
 // removes tracked files, but files created by an apply that failed before
 // committing — and any file matching .gitignore, which clean without -x
 // leaves behind — are removed here explicitly. Missing paths are fine (the
-// apply may have failed before creating them).
+// apply may have failed before creating them). Every removal is confined to
+// the repo: the parent directory is resolved on disk first, and a path
+// whose parent resolves outside the repo — through a worktree symlink — is
+// skipped and reported instead of deleted. The final component is never
+// followed: os.Remove unlinks a symlink itself, not its target.
 func removeAddedFiles(repoPath string, addedPaths []string, errs *[]string) {
+	root, err := filepath.EvalSymlinks(repoPath)
+	if err != nil {
+		*errs = append(*errs, fmt.Sprintf("resolve repo path %s: %v", repoPath, err))
+		return
+	}
 	for _, p := range addedPaths {
 		full := filepath.Join(repoPath, filepath.FromSlash(p))
+		parent, err := filepath.EvalSymlinks(filepath.Dir(full))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue // never created; the removal would no-op anyway
+			}
+			*errs = append(*errs, fmt.Sprintf("resolve parent of %s: %v", p, err))
+			continue
+		}
+		if !withinRoot(root, parent) {
+			*errs = append(*errs, fmt.Sprintf("refusing to remove %s: parent directory resolves outside the repository", p))
+			continue
+		}
 		if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
 			*errs = append(*errs, fmt.Sprintf("remove %s: %v", p, err))
 		}

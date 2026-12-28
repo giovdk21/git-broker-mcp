@@ -545,3 +545,239 @@ func TestBootstrapImportMetadataValidation(t *testing.T) {
 	// Note: tier enforcement lives in withGuard at registration (covered by
 	// the guard/e2e tests); calling the handler directly bypasses it.
 }
+
+// newRollbackArchiveDeps builds the fixture for rollback tests: one real
+// repo (local/app) with NO repo-local identity and an empty host identity,
+// so the import commit fails with "empty ident name" after the worktree
+// restart — arming the rollback. Fixture commits pin their identity with
+// per-command -c flags.
+func newRollbackArchiveDeps(t *testing.T) (*Deps, *dpEnv, string) {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "local", "app")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gitOut(t, dir, "init", "-b", "main")
+	d := newScannedDeps(t, root, []acl.TokenConfig{
+		{ID: "writer", Repos: map[string]string{"local/app": "read+commit"}},
+	})
+	auditLog := audit.New(&strings.Builder{}, "Test Broker <test@host.local>")
+	d.Audit = auditLog
+	dp := newDPEnv(t, auditLog, "writer")
+	d.DataPlane = dp.store
+	// AuthorName/AuthorEmail stay empty (newScannedDeps leaves them unset):
+	// identityArgs pins empty -c user.name/user.email, so the broker's
+	// commit fails after the restart and the rollback runs.
+	return d, dp, dir
+}
+
+// importArchiveExpectFailure runs the two-step bootstrap_import flow and
+// returns the retry error, failing the test when the import succeeds.
+func importArchiveExpectFailure(t *testing.T, d *Deps, dp *dpEnv, archive []byte, branch, message string, allowNonempty bool) error {
+	t.Helper()
+	sum := sha256.Sum256(archive)
+	meta, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
+		repoInput:     repoInput{Repo: "local/app"},
+		Branch:        branch,
+		Message:       message,
+		AllowNonempty: allowNonempty,
+		Archive: dataplane.PatchMeta{
+			Name: "tree.tar.gz", Size: int64(len(archive)), SHA256: hex.EncodeToString(sum[:]),
+		},
+	})
+	if err != nil {
+		t.Fatalf("metadata call: %v", err)
+	}
+	if meta.Status != "upload_required" || meta.Upload == nil || meta.RequestState == "" {
+		t.Fatalf("metadata = %+v, want upload_required with URL + state", meta)
+	}
+	res := dp.put(t, "writer", meta.Upload.URL, archive)
+	res.Body.Close()
+	if res.StatusCode != 200 {
+		t.Fatalf("PUT status = %d", res.StatusCode)
+	}
+	_, err = callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
+		repoInput:    repoInput{Repo: "local/app"},
+		RequestState: meta.RequestState,
+	})
+	if err == nil {
+		t.Fatal("import succeeded, want failure")
+	}
+	return err
+}
+
+// TestBootstrapImportRefusesIgnoredCollisions checks the up-front guard: an
+// import whose paths collide with pre-existing ignored files is refused
+// before any mutation, so the operator's files survive whether the import
+// would have succeeded (the worktree reset overwrites them) or failed (the
+// rollback deletes them). Each case plants ignored operator files and an
+// archive colliding with them in a different direction.
+func TestBootstrapImportRefusesIgnoredCollisions(t *testing.T) {
+	integrationTest(t)
+	cases := []struct {
+		name          string
+		ignoreRule    string
+		trackedFiles  map[string]string // committed alongside .gitignore
+		operatorFiles map[string]string // ignored files planted after the commit
+		archive       []tarEntry
+	}{
+		{
+			name:          "archive entry equals ignored file",
+			ignoreRule:    ".env\n",
+			operatorFiles: map[string]string{".env": "SECRET=operator\n"},
+			archive: []tarEntry{
+				{name: ".env", body: "SECRET=attacker\n", mode: 0o644},
+				{name: "new.txt", body: "new\n", mode: 0o644},
+			},
+		},
+		{
+			name:          "archive entry beneath ignored directory",
+			ignoreRule:    "logs/\n",
+			operatorFiles: map[string]string{"logs/keep.txt": "keep\n"},
+			archive:       []tarEntry{{name: "logs/new.txt", body: "new\n", mode: 0o644}},
+		},
+		{
+			name:          "archive directory replaces ignored file",
+			ignoreRule:    "data\n",
+			operatorFiles: map[string]string{"data": "operator data\n"},
+			archive:       []tarEntry{{name: "data/x.txt", body: "x\n", mode: 0o644}},
+		},
+		{
+			name:          "archive file replaces ignored directory",
+			ignoreRule:    "data/\n",
+			operatorFiles: map[string]string{"data/keep.txt": "keep\n"},
+			archive:       []tarEntry{{name: "data", body: "file\n", mode: 0o644}},
+		},
+		{
+			name:          "archive file replaces partly-tracked directory holding ignored file",
+			ignoreRule:    "*.log\n",
+			trackedFiles:  map[string]string{"build/keep.txt": "tracked\n"},
+			operatorFiles: map[string]string{"build/app.log": "log\n"},
+			archive:       []tarEntry{{name: "build", body: "file\n", mode: 0o644}},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			d, dp, dir := newRollbackArchiveDeps(t)
+			writeFile(t, dir, ".gitignore", tc.ignoreRule)
+			gitOut(t, dir, "add", ".gitignore")
+			for name, content := range tc.trackedFiles {
+				writeFile(t, dir, name, content)
+				gitOut(t, dir, "add", name)
+			}
+			gitOut(t, dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "-m", "fixture")
+			for name, content := range tc.operatorFiles {
+				writeFile(t, dir, name, content)
+			}
+			origSHA := gitOut(t, dir, "rev-parse", "HEAD")
+
+			err := importArchiveExpectFailure(t, d, dp, buildTarGz(t, tc.archive), "main", "import", true)
+			wantCode(t, err, CodeHostDirty)
+
+			// Refused before any mutation: HEAD unchanged, no backup refs,
+			// clean status, operator files intact.
+			if got := gitOut(t, dir, "rev-parse", "HEAD"); got != origSHA {
+				t.Errorf("HEAD = %s, want unchanged %s", got, origSHA)
+			}
+			if got := gitOut(t, dir, "for-each-ref", "refs/heads/backup"); got != "" {
+				t.Errorf("backup refs created before refusal: %q", got)
+			}
+			if got := gitOut(t, dir, "status", "--porcelain"); got != "" {
+				t.Errorf("status not clean after refusal: %q", got)
+			}
+			for name, want := range tc.operatorFiles {
+				if data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name))); err != nil || string(data) != want {
+					t.Errorf("%s = %q, %v; want operator content %q intact", name, data, err, want)
+				}
+			}
+		})
+	}
+}
+
+// TestBootstrapImportEmptyRepoRefusesIgnoredCollision checks the guard on an
+// empty repository (no commits): ignore rules live in .git/info/exclude, and
+// the colliding import is refused before the first mutation.
+func TestBootstrapImportEmptyRepoRefusesIgnoredCollision(t *testing.T) {
+	integrationTest(t)
+	d, dp, dir := newRollbackArchiveDeps(t)
+	writeFile(t, dir, ".git/info/exclude", ".env\n")
+	writeFile(t, dir, ".env", "SECRET=operator\n")
+
+	archive := buildTarGz(t, []tarEntry{
+		{name: ".env", body: "SECRET=attacker\n", mode: 0o644},
+		{name: "new.txt", body: "new\n", mode: 0o644},
+	})
+	err := importArchiveExpectFailure(t, d, dp, archive, "main", "import", false)
+	wantCode(t, err, CodeHostDirty)
+
+	if data, err := os.ReadFile(filepath.Join(dir, ".env")); err != nil || string(data) != "SECRET=operator\n" {
+		t.Errorf(".env = %q, %v; want operator content intact", data, err)
+	}
+	if got := gitOut(t, dir, "for-each-ref", "refs/heads"); got != "" {
+		t.Errorf("refs created before refusal: %q", got)
+	}
+	if got := gitOut(t, dir, "status", "--porcelain"); got != "" {
+		t.Errorf("status not clean after refusal: %q", got)
+	}
+}
+
+// TestBootstrapImportRollbackRestoresTrackedFile checks the rollback removal
+// set on the archive path: the archive may collide with a TRACKED file (that
+// is the import's designed replace semantics, with history preserved in
+// backup refs), and when the import then fails, the rollback must restore
+// the tracked file — not delete it via the removal list. The import fails at
+// the commit step (empty identity), so the rollback runs.
+func TestBootstrapImportRollbackRestoresTrackedFile(t *testing.T) {
+	integrationTest(t)
+	d, dp, dir := newRollbackArchiveDeps(t)
+	writeFile(t, dir, "file.txt", "original\n")
+	gitOut(t, dir, "add", "file.txt")
+	gitOut(t, dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-q", "-m", "add file")
+	origSHA := gitOut(t, dir, "rev-parse", "HEAD")
+
+	// No ignored files exist, so the collision guard passes; the archive
+	// collides with the tracked file plus adds a new one.
+	archive := buildTarGz(t, []tarEntry{
+		{name: "file.txt", body: "attacker\n", mode: 0o644},
+		{name: "new.txt", body: "new\n", mode: 0o644},
+	})
+	importArchiveExpectFailure(t, d, dp, archive, "main", "import", true)
+
+	if data, err := os.ReadFile(filepath.Join(dir, "file.txt")); err != nil || string(data) != "original\n" {
+		t.Errorf("file.txt = %q, %v; want the pre-import tracked content restored", data, err)
+	}
+	if got := gitOut(t, dir, "rev-parse", "HEAD"); got != origSHA {
+		t.Errorf("HEAD = %s, want restored %s", got, origSHA)
+	}
+	if got := gitOut(t, dir, "status", "--porcelain"); got != "" {
+		t.Errorf("status not clean after rollback: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "new.txt")); !os.IsNotExist(err) {
+		t.Errorf("new.txt must not remain in the worktree after rollback")
+	}
+}
+
+// TestBootstrapImportAllowsNonCollidingIgnoredFiles checks the guard does not
+// over-refuse: an ignored operator file whose path is not in the archive
+// neither blocks the import nor is harmed by it.
+func TestBootstrapImportAllowsNonCollidingIgnoredFiles(t *testing.T) {
+	integrationTest(t)
+	d, dp, dir, _ := newArchiveDeps(t)
+	writeFile(t, dir, ".gitignore", "notes.txt\n")
+	gitOut(t, dir, "add", ".gitignore")
+	gitOut(t, dir, "commit", "-q", "-m", "add gitignore")
+	writeFile(t, dir, "notes.txt", "operator notes\n")
+
+	archive := buildTarGz(t, []tarEntry{{name: "new.txt", body: "new\n", mode: 0o644}})
+	out := importArchive(t, d, dp, archive, "main", "import", true)
+	if out.Status != "applied" {
+		t.Fatalf("out = %+v, want applied", out)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "notes.txt")); err != nil || string(data) != "operator notes\n" {
+		t.Errorf("notes.txt = %q, %v; want the ignored operator file to survive the import", data, err)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "new.txt")); err != nil || string(data) != "new\n" {
+		t.Errorf("new.txt = %q, %v", data, err)
+	}
+}
