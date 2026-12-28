@@ -83,14 +83,17 @@ Two further interactions to know about:
   is the origin to allowlist (above). It must match `server.public_url`
   exactly — same scheme, host, and port. Non-browser clients send no
   `Origin` header and pass validation regardless.
-- **The data-plane rate limit is per client IP.** The limiter keys on the
-  connection's remote address: 120 requests per sliding 60 s window across
-  both `/dp/` endpoints. Behind a proxy every request arrives from the
-  proxy's IP, so **all clients share one bucket**. That is acceptable for the
-  intended single-client-at-a-time LAN use. Whether to trust
-  `X-Forwarded-For` (spoofable unless the proxy is trusted and strips
-  client-supplied values) is an open question, deliberately not resolved in
-  broker code.
+- **Rate limits key on the connection's remote address.** Behind a proxy
+  every request arrives from the proxy's IP. Data-plane requests carrying a
+  live capability are limited per IP+token (120 per sliding 60 s window), so
+  different tokens keep separate budgets while clients sharing one token
+  still share a bucket; invalid data-plane requests share a coarser per-IP
+  budget (60 per 60 s). The MCP endpoint limits authenticated requests per
+  token (120 per 60 s) and failed bearer authentication per IP (30 per
+  60 s) — the failed-auth bucket is shared by everyone behind the proxy.
+  Whether to trust `X-Forwarded-For` (spoofable unless the proxy is trusted
+  and strips client-supplied values) remains an open question, deliberately
+  not resolved in broker code.
 
 ## Certificate trust
 
@@ -320,8 +323,9 @@ disposable branch as its README section describes.
 - mTLS / client certificates.
 - Broker-native TLS (rejected: standard proxy tooling handles certs and
   renewal; keeps the broker's config surface small).
-- Multi-client rate-limit redesign (the shared-bucket behavior above is
-  documented; `X-Forwarded-For` trust is an open question).
+- Trusting `X-Forwarded-For` for rate-limit keying (spoofable unless the
+  proxy is trusted and strips client-supplied values) — still an open
+  question; limits key on the connection's remote address.
 - Changing the capability token format (256-bit random hex stays).
 - Sharing a port between the broker and the config editor (rejected; see
   [The config editor does not go through the proxy](#the-config-editor-does-not-go-through-the-proxy)).

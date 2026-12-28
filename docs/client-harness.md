@@ -111,7 +111,9 @@ exploration.
   an upload claim extends the capability's (and its pending request's)
   expiry, so a transfer already in progress never fails on TTL expiry.
 - Data-plane endpoints keep Origin validation (browser cross-origin
-  requests are rejected) and are rate-limited per client IP.
+  requests are rejected) and are rate-limited per client IP+token for
+  requests carrying a live capability; invalid requests share a coarser
+  per-IP budget.
 - Uploaded bytes must match the sha256 declared in the authenticated MCP
   call, so a stolen upload URL cannot inject arbitrary content; audit
   events record the capability's bound token ID, digest, and size — never

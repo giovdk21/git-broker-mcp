@@ -6,15 +6,13 @@ noted where they exist.
 
 ## Clients and sessions
 
-- **One client per broker.** No cross-client lockfile yet — run one broker
-  per client, or accept that two clients sharing a broker can interleave
-  operations on the same repo. The per-repo mutex still serializes individual
-  operations, so concurrent requests cannot corrupt a repo, but multi-client
-  workflows are not coordinated.
-- **A stateful MCP session stays bound to the token that created it.**
-  Presenting a different valid token with an existing session ID keeps the
-  original identity. Acceptable under one-client-per-broker; stateless mode
-  is the escape hatch.
+- **One agent per repo at a time.** Several clients and tokens can share a
+  broker concurrently — the per-repo mutex serializes individual operations,
+  so concurrent requests cannot corrupt a repo — but workflows on the SAME
+  repo are not coordinated across clients: plan for different agents to work
+  on different repos. A token determines permissions only; repo-local state
+  (for example the git author identity set via `set_repo_identity`) is shared
+  by every token that can access the repo.
 - **MCP sessions idle-expire after 4 hours.** A session with no request in
   flight for 4 hours is closed server-side, and requests carrying its ID
   then get HTTP 404 "session not found". Per the MCP specification the
@@ -23,7 +21,17 @@ noted where they exist.
   — a client that suddenly fails with "session not found" needs a
   reconnect. Long-running tool calls are unaffected: the idle timer pauses
   while a request is in flight, and closing a session releases any stream
-  held open on it.
+  held open on it. The same 404 + re-initialize path applies when a request
+  carries a session ID together with a different token than the one that
+  created the session: a session ID is valid only with its creating token.
+- **Rate limits.** The MCP endpoint allows 120 authenticated requests per
+  token per sliding minute and 30 failed bearer attempts per client IP per
+  minute; the data plane allows 120 requests per IP+token per minute for
+  requests carrying a live capability and 60 per client IP per minute for
+  invalid requests. Once a budget is spent the endpoint answers 429 — wait
+  for the window to slide and retry. Behind a reverse proxy all requests
+  arrive from the proxy's IP, so same-token clients and the failed-auth
+  budget are shared (see docs/reverse-proxy.md).
 
 ## Tool surface (by design)
 

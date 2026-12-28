@@ -4,6 +4,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/giovdk21/git-broker-mcp/internal/ratelimit"
 )
 
 const (
@@ -137,5 +140,43 @@ func TestNormalizeOrigin(t *testing.T) {
 func TestNewRejectsBadOrigin(t *testing.T) {
 	if _, err := New(map[string]string{"a": "secret-secret-001"}, []string{"not-an-origin"}); err == nil {
 		t.Error("expected error for bad configured origin")
+	}
+}
+
+// TestFailLimit checks the optional failed-authentication rate limit: bad
+// tokens get 401 until the per-IP failure budget is spent, then 429, while
+// valid tokens and other IPs are unaffected.
+func TestFailLimit(t *testing.T) {
+	a := newTestAuth(t)
+	a.FailLimit = ratelimit.New(time.Minute, 2)
+	req := func(secret string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+		r.RemoteAddr = "192.0.2.10:5555"
+		if secret != "" {
+			r.Header.Set("Authorization", "Bearer "+secret)
+		}
+		return r
+	}
+	for i := 0; i < 2; i++ {
+		status, _, _ := roundTrip(a, req("wrong-secret"))
+		if status != http.StatusUnauthorized {
+			t.Fatalf("bad token request %d: status %d, want 401", i+1, status)
+		}
+	}
+	status, _, _ := roundTrip(a, req("wrong-secret"))
+	if status != http.StatusTooManyRequests {
+		t.Fatalf("bad token over budget: status %d, want 429", status)
+	}
+	// Valid tokens still pass.
+	status, id, ok := roundTrip(a, req(aliceSecret))
+	if status != http.StatusOK || !ok || id.TokenID != "alice" {
+		t.Fatalf("valid token: status %d identity %+v ok %v", status, id, ok)
+	}
+	// A different client IP has its own failure budget.
+	r := req("wrong-secret")
+	r.RemoteAddr = "192.0.2.11:5555"
+	status, _, _ = roundTrip(a, r)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("different IP: status %d, want 401", status)
 	}
 }

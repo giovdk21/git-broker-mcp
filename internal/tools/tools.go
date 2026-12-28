@@ -1,7 +1,8 @@
-// Package tools wires the MCP server: one mcp.Server per token (so tool
-// handlers close over the caller's identity), tool registration with an
-// ACL + audit guard around every handler, and the full HTTP handler chain
-// (auth middleware around the Streamable HTTP transport).
+// Package tools wires the MCP server: one mcp.Server and one Streamable
+// HTTP handler per token (so tool handlers close over the caller's identity
+// and a session ID is valid only with its creating token), tool registration
+// with an ACL + audit guard around every handler, and the full HTTP handler
+// chain (auth middleware around the per-token transports).
 package tools
 
 import (
@@ -21,6 +22,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/dataplane"
 	"github.com/giovdk21/git-broker-mcp/internal/forge"
 	"github.com/giovdk21/git-broker-mcp/internal/gitx"
+	"github.com/giovdk21/git-broker-mcp/internal/ratelimit"
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 )
 
@@ -63,6 +65,17 @@ type Deps struct {
 	// Endpoint is the MCP endpoint path used for request dispatch
 	// (default "/mcp").
 	Endpoint string
+
+	// MCPRateLimit optionally overrides the per-token sliding-window rate
+	// limit on the MCP endpoint: every authenticated request counts,
+	// including initialize. Nil applies the package defaults
+	// (mcpRateWindow/mcpRateMax). Tests use this to shrink the limit.
+	MCPRateLimit *ratelimit.Limiter
+	// MCPAnonRateLimit optionally overrides the per-IP sliding-window rate
+	// limit on failed bearer authentication at the MCP endpoint (installed
+	// on the Authenticator as FailLimit). Nil applies the package defaults
+	// (mcpAnonRateWindow/mcpAnonRateMax).
+	MCPAnonRateLimit *ratelimit.Limiter
 }
 
 // mcpBodyReadTimeout bounds how long the broker spends reading one MCP
@@ -81,6 +94,16 @@ var mcpBodyReadTimeout = 2 * time.Minute
 // and closing a session releases any stream held open on it. Var so tests
 // can shrink it.
 var mcpSessionTimeout = 4 * time.Hour
+
+// Default /mcp rate limits: a per-token sliding window for authenticated
+// requests and a coarser per-IP window for failed bearer authentication.
+// Vars so tests can shrink them.
+var (
+	mcpRateWindow     = time.Minute
+	mcpRateMax        = 120
+	mcpAnonRateWindow = time.Minute
+	mcpAnonRateMax    = 30
+)
 
 // withReadDeadline bounds the time spent reading a single request body
 // (see mcpBodyReadTimeout). Applied per route: the data-plane upload
@@ -102,38 +125,73 @@ func withReadDeadline(next http.Handler, timeout time.Duration) http.Handler {
 // credential, so connector-managed clients whose bearer secret is never
 // exposed to the agent can still stream transfers.
 //
-// One mcp.Server is constructed per configured token; the session factory
-// maps each new session to its token's server, so handlers can close over
-// the token identity instead of trusting client-supplied parameters.
-//
-// Known limitation (stateful sessions): a session is bound to the token that
-// created it. Presenting a different valid token with an existing session ID
-// keeps the original token's identity. With one client per broker this is
-// acceptable; stateless mode (StreamableHTTPOptions.Stateless) would remove
-// the binding if ever needed.
+// One mcp.Server and one StreamableHTTPHandler are constructed per
+// configured token, so handlers can close over the token identity instead of
+// trusting client-supplied parameters, and each handler keeps its own session
+// table: a session ID is valid only together with the token that created it.
+// A request presenting a different token is dispatched to that token's
+// handler, which does not know the session ID and answers 404 "session not
+// found"; the client re-initializes under its own token per the MCP
+// specification.
 //
 // Sessions also idle-expire after mcpSessionTimeout: the SDK pauses the idle
 // timer while a request is in flight (long tool calls are safe) and closing
 // a session releases any stream held open on it. A client whose session was
 // closed gets 404 "session not found" and re-initializes per the MCP
 // specification — see docs/known-limitations.md.
+//
+// The MCP endpoint is rate-limited twice: every authenticated request counts
+// against a per-token sliding window (default mcpRateMax per mcpRateWindow),
+// and failed bearer authentication counts against a coarser per-IP window
+// (default mcpAnonRateMax per mcpAnonRateWindow, answered 429 once spent).
+// Both are overridable through Deps for tests.
 func NewHandler(d *Deps) http.Handler {
-	servers := make(map[string]*mcp.Server)
+	mcpRateLimit := d.MCPRateLimit
+	if mcpRateLimit == nil {
+		mcpRateLimit = ratelimit.New(mcpRateWindow, mcpRateMax)
+	}
+	anonRateLimit := d.MCPAnonRateLimit
+	if anonRateLimit == nil {
+		anonRateLimit = ratelimit.New(mcpAnonRateWindow, mcpAnonRateMax)
+	}
+	// Failed bearer authentication at the MCP endpoint is rate-limited per
+	// client IP (see Deps.MCPAnonRateLimit).
+	d.Auth.FailLimit = anonRateLimit
+
+	// One StreamableHTTPHandler per token: each keeps its own session
+	// table, so a session ID is valid only with its creating token (see the
+	// doc comment above).
+	handlers := make(map[string]http.Handler)
 	for _, tokenID := range d.ACL.TokenIDs() {
 		srv := mcp.NewServer(&mcp.Implementation{
 			Name:    "git-broker-mcp",
 			Version: d.Version,
 		}, nil)
 		registerTools(srv, d, tokenID)
-		servers[tokenID] = srv
+		handlers[tokenID] = mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+			return srv
+		}, &mcp.StreamableHTTPOptions{SessionTimeout: mcpSessionTimeout})
 	}
-	mcpHandler := d.Auth.Middleware(mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+	mcpHandler := d.Auth.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, ok := auth.IdentityFrom(r.Context())
 		if !ok {
-			return nil // auth middleware already rejected the request
+			// Unreachable: the auth middleware rejects unauthenticated
+			// requests before dispatch.
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
 		}
-		return servers[id.TokenID]
-	}, &mcp.StreamableHTTPOptions{SessionTimeout: mcpSessionTimeout}))
+		if !mcpRateLimit.Allow(id.TokenID, time.Now()) {
+			http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
+			return
+		}
+		h, ok := handlers[id.TokenID]
+		if !ok {
+			// Authenticated token without a server: fail closed.
+			http.NotFound(w, r)
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
 	// Bound slow-trickle request bodies on the MCP endpoint only (see
 	// withReadDeadline); the data-plane routes carry their own bounds.
 	mcpHandler = withReadDeadline(mcpHandler, mcpBodyReadTimeout)

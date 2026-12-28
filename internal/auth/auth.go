@@ -17,6 +17,9 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
+
+	"github.com/giovdk21/git-broker-mcp/internal/ratelimit"
 )
 
 type contextKey struct{}
@@ -36,6 +39,13 @@ func IdentityFrom(ctx context.Context) (Identity, bool) {
 type Authenticator struct {
 	secrets map[string][32]byte // token ID -> SHA-256 of the secret
 	origins map[string]bool     // normalized allowed origins
+
+	// FailLimit optionally rate-limits failed bearer authentication per
+	// client IP on endpoints behind Middleware: once an IP's failure budget
+	// is spent, further requests with a missing or invalid token get 429
+	// instead of 401. Origin rejections are not counted. Nil disables the
+	// limit. tools.NewHandler installs the MCP endpoint's limit here.
+	FailLimit *ratelimit.Limiter
 }
 
 // New builds an Authenticator. secrets maps token ID to bearer secret;
@@ -88,6 +98,10 @@ func (a *Authenticator) Middleware(next http.Handler) http.Handler {
 		}
 		id, ok := a.authenticate(r)
 		if !ok {
+			if a.FailLimit != nil && !a.FailLimit.Allow(ratelimit.ClientIP(r), time.Now()) {
+				http.Error(w, "too many failed authentication attempts", http.StatusTooManyRequests)
+				return
+			}
 			w.Header().Set("WWW-Authenticate", `Bearer realm="git-broker-mcp"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return

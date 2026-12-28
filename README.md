@@ -13,9 +13,11 @@ It is built for operators who run agents on a trusted network such as a
 home lab, and want agents to do real Git work while the credentials, the
 enforcement, and the audit trail stay on the host.
 
-> **Threat model: trusted LAN only, one client at a time.** The broker is
-> designed for a trusted local network with a single client. It is **not**
-> intended for exposure to untrusted networks or the public internet.
+> **Threat model: trusted LAN only.** The broker is designed for a trusted
+> local network. Several clients and tokens can share one broker — plan for
+> one agent per repo at a time, with each token determining permissions only.
+> It is **not** intended for exposure to untrusted networks or the public
+> internet.
 > Capability URLs on the data plane are bearer credentials — on plain HTTP
 > they are sniffable on the wire. For anything beyond a trusted LAN, terminate
 > TLS at a reverse proxy (see
@@ -400,11 +402,11 @@ subprocesses is URL-redacted before it reaches clients or the log.
 See [docs/known-limitations.md](docs/known-limitations.md) for the full list
 with rationale. Short version:
 
-- **One client per broker** — no cross-client lockfile yet; run one broker per
-  client, or accept that two clients sharing a broker can interleave operations
-  on the same repo. The per-repo mutex still serializes individual operations,
-  so concurrent requests cannot corrupt a repo, but multi-client workflows are
-  not coordinated.
+- **One agent per repo at a time** — several clients and tokens can share a
+  broker concurrently; the per-repo mutex serializes individual operations, so
+  concurrent requests cannot corrupt a repo, but workflows on the same repo are
+  not coordinated across clients. Plan for different agents to work on
+  different repos; a token determines permissions only.
 - No `stash`/`reset --hard`/`rebase` tools by design; **no force-push, ever** —
   the broker never rewrites published history (`rewrite_unpushed_identity`
   re-identifies unpushed local commits only, plan-first, with a backup ref).
@@ -413,7 +415,9 @@ with rationale. Short version:
   pushes. See [docs/known-limitations.md](docs/known-limitations.md).
 - Downstream sync (host → client) is patch-based.
 - No hot-reload: config changes require restarting `serve`.
-- A stateful MCP session stays bound to the token that created it.
+- MCP sessions idle-expire after 4 hours, and a session ID is valid only with
+  its creating token — both answer 404 and the client must re-initialize (some
+  SDKs surface that as an error). See [docs/known-limitations.md](docs/known-limitations.md).
 - Forge CLI availability is a startup snapshot.
 - Binary files are capped at 100 MiB per file (result size); **Git LFS is not
   supported**.

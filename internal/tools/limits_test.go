@@ -13,6 +13,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/acl"
 	"github.com/giovdk21/git-broker-mcp/internal/audit"
 	"github.com/giovdk21/git-broker-mcp/internal/auth"
+	"github.com/giovdk21/git-broker-mcp/internal/ratelimit"
 )
 
 // Resource-bound tests for the HTTP layer: slow-trickle request bodies,
@@ -229,4 +230,207 @@ func TestAcquireApplySlotCapsConcurrency(t *testing.T) {
 	if _, err := acquireApplySlot(cancelled); err == nil {
 		t.Fatal("acquire with cancelled context succeeded")
 	}
+}
+
+// newTwoTokenServer builds the full handler chain around a two-token
+// configuration, so the HTTP-layer tests exercise the same wiring production
+// uses. mutate, when non-nil, adjusts the Deps before NewHandler runs (tests
+// use it to shrink rate limits).
+func newTwoTokenServer(t *testing.T, mutate func(*Deps)) (*httptest.Server, string, string) {
+	t.Helper()
+	aclDB, err := acl.New([]acl.TokenConfig{
+		{ID: "alice", Repos: map[string]string{"org/app": "read+commit+push+merge"}},
+		{ID: "bob", Repos: map[string]string{"org/app": "read"}},
+	})
+	if err != nil {
+		t.Fatalf("acl.New: %v", err)
+	}
+	const aliceSecret = "alice-secret-00001"
+	const bobSecret = "bob-secret-00002"
+	authenticator, err := auth.New(map[string]string{"alice": aliceSecret, "bob": bobSecret}, nil)
+	if err != nil {
+		t.Fatalf("auth.New: %v", err)
+	}
+	var auditBuf bytes.Buffer
+	deps := &Deps{
+		ACL:      aclDB,
+		Auth:     authenticator,
+		Audit:    audit.New(&auditBuf, "Test Broker <test@host.local>"),
+		Endpoint: "/mcp",
+	}
+	if mutate != nil {
+		mutate(deps)
+	}
+	srv := httptest.NewServer(NewHandler(deps))
+	t.Cleanup(srv.Close)
+	return srv, aliceSecret, bobSecret
+}
+
+// newTwoTokenLimitTestServer builds the default two-token server.
+func newTwoTokenLimitTestServer(t *testing.T) (*httptest.Server, string, string) {
+	return newTwoTokenServer(t, nil)
+}
+
+// TestMCPSessionBoundToCreatingToken checks that a session ID is valid only
+// together with the token that created it: the creating token keeps using
+// its session normally, a different valid token presenting the same session
+// ID gets 404 "session not found" (its own handler does not know the ID),
+// and the other token can still initialize an independent session.
+func TestMCPSessionBoundToCreatingToken(t *testing.T) {
+	srv, aliceSecret, bobSecret := newTwoTokenLimitTestServer(t)
+	client := &http.Client{Timeout: 10 * time.Second}
+	post := func(secret, payload, sessionID string) *http.Response {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, srv.URL+"/mcp", strings.NewReader(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+secret)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		if sessionID != "" {
+			req.Header.Set("Mcp-Session-Id", sessionID)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+		return res
+	}
+	drain := func(res *http.Response) {
+		io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+	}
+	const initialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+
+	// Alice initializes a session.
+	res := post(aliceSecret, initialize, "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("initialize: HTTP %d", res.StatusCode)
+	}
+	sessionID := res.Header.Get("Mcp-Session-Id")
+	if sessionID == "" {
+		t.Fatal("initialize returned no Mcp-Session-Id header")
+	}
+	drain(res)
+	res = post(aliceSecret, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, sessionID)
+	if res.StatusCode != http.StatusAccepted && res.StatusCode != http.StatusOK {
+		t.Fatalf("initialized notification: HTTP %d", res.StatusCode)
+	}
+	drain(res)
+
+	// The creating token keeps using the session normally.
+	res = post(aliceSecret, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`, sessionID)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("creating token on its own session: HTTP %d, want 200", res.StatusCode)
+	}
+	drain(res)
+
+	// A different valid token presenting the same session ID gets 404.
+	res = post(bobSecret, `{"jsonrpc":"2.0","id":3,"method":"tools/list"}`, sessionID)
+	if res.StatusCode != http.StatusNotFound {
+		t.Fatalf("different token on the creator's session: HTTP %d, want 404", res.StatusCode)
+	}
+	drain(res)
+
+	// Bob initializes his own independent session.
+	res = post(bobSecret, initialize, "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("bob initialize: HTTP %d", res.StatusCode)
+	}
+	bobSession := res.Header.Get("Mcp-Session-Id")
+	drain(res)
+	if bobSession == "" || bobSession == sessionID {
+		t.Fatalf("bob initialize: Mcp-Session-Id %q, want a fresh distinct ID", bobSession)
+	}
+}
+
+// mcpPost sends one JSON-RPC POST to a test server's MCP endpoint.
+func mcpPost(t *testing.T, client *http.Client, url, secret, payload, sessionID string) *http.Response {
+	t.Helper()
+	req, err := http.NewRequest(http.MethodPost, url+"/mcp", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	if sessionID != "" {
+		req.Header.Set("Mcp-Session-Id", sessionID)
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST: %v", err)
+	}
+	return res
+}
+
+const testInitialize = `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+
+// TestMCPPerTokenRateLimit checks that every authenticated /mcp request
+// counts against the calling token's sliding window: once the budget is
+// spent the token gets 429, while a different token keeps its own budget.
+func TestMCPPerTokenRateLimit(t *testing.T) {
+	srv, aliceSecret, bobSecret := newTwoTokenServer(t, func(d *Deps) {
+		d.MCPRateLimit = ratelimit.New(time.Minute, 3)
+	})
+	client := &http.Client{Timeout: 10 * time.Second}
+	drain := func(res *http.Response) {
+		io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+	}
+
+	for i := 0; i < 3; i++ {
+		res := mcpPost(t, client, srv.URL, aliceSecret, testInitialize, "")
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("alice request %d: HTTP %d, want 200", i+1, res.StatusCode)
+		}
+		drain(res)
+	}
+	res := mcpPost(t, client, srv.URL, aliceSecret, testInitialize, "")
+	if res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("alice over budget: HTTP %d, want 429", res.StatusCode)
+	}
+	drain(res)
+
+	// Bob has an independent budget.
+	res = mcpPost(t, client, srv.URL, bobSecret, testInitialize, "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("bob first request: HTTP %d, want 200", res.StatusCode)
+	}
+	drain(res)
+}
+
+// TestMCPFailedAuthRateLimit checks that failed bearer authentication is
+// rate-limited per client IP: repeated bad-token requests get 401 until the
+// failure budget is spent, then 429, while valid tokens still get through.
+func TestMCPFailedAuthRateLimit(t *testing.T) {
+	srv, aliceSecret, _ := newTwoTokenServer(t, func(d *Deps) {
+		d.MCPAnonRateLimit = ratelimit.New(time.Minute, 2)
+	})
+	client := &http.Client{Timeout: 10 * time.Second}
+	drain := func(res *http.Response) {
+		io.Copy(io.Discard, res.Body)
+		res.Body.Close()
+	}
+
+	for i := 0; i < 2; i++ {
+		res := mcpPost(t, client, srv.URL, "wrong-secret", testInitialize, "")
+		if res.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("bad token request %d: HTTP %d, want 401", i+1, res.StatusCode)
+		}
+		drain(res)
+	}
+	res := mcpPost(t, client, srv.URL, "wrong-secret", testInitialize, "")
+	if res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("bad token over budget: HTTP %d, want 429", res.StatusCode)
+	}
+	drain(res)
+
+	// The failure limit does not block valid tokens.
+	res = mcpPost(t, client, srv.URL, aliceSecret, testInitialize, "")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("valid token after failures: HTTP %d, want 200", res.StatusCode)
+	}
+	drain(res)
 }

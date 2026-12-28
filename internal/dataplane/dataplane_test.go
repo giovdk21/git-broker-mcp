@@ -20,6 +20,7 @@ import (
 
 	"github.com/giovdk21/git-broker-mcp/internal/audit"
 	"github.com/giovdk21/git-broker-mcp/internal/auth"
+	"github.com/giovdk21/git-broker-mcp/internal/ratelimit"
 )
 
 // Data-plane security tests. No git required: the store and HTTP handlers
@@ -504,27 +505,6 @@ func TestSweeper(t *testing.T) {
 	}
 }
 
-func TestRateLimit(t *testing.T) {
-	lim := &rateLimiter{window: time.Minute, max: 3, hits: map[string][]time.Time{}}
-	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
-	for i := 0; i < 3; i++ {
-		if !lim.allow("alice", now) {
-			t.Fatalf("request %d rejected early", i)
-		}
-	}
-	if lim.allow("alice", now) {
-		t.Error("4th request within the window accepted")
-	}
-	// A different key is unaffected.
-	if !lim.allow("bob", now) {
-		t.Error("bob limited by alice's usage")
-	}
-	// After the window slides, alice is allowed again.
-	if !lim.allow("alice", now.Add(time.Minute+time.Second)) {
-		t.Error("alice still limited after the window")
-	}
-}
-
 func TestExtractToken(t *testing.T) {
 	if tok, ok := extractToken(UploadPath+"abc123", UploadPath); !ok || tok != "abc123" {
 		t.Errorf("extractToken = %q/%v", tok, ok)
@@ -857,5 +837,91 @@ func TestDownloadWriteDeadline(t *testing.T) {
 			t.Fatalf("artifact not removed after the write deadline; entries: %v", entries)
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// TestDataPlaneBudgetsSplitValidFromInvalid checks that requests carrying a
+// live capability spend a per-IP+token budget while invalid requests spend a
+// separate coarse per-IP budget: an invalid-request flood cannot starve
+// legitimate transfers, and two tokens behind the same IP keep independent
+// budgets.
+func TestDataPlaneBudgetsSplitValidFromInvalid(t *testing.T) {
+	env := newTestEnv(t)
+	env.store.limiter = ratelimit.New(time.Minute, 1)
+	env.store.invalidLimiter = ratelimit.New(time.Minute, 2)
+
+	get := func(url string) int {
+		res := env.do(t, http.MethodGet, strings.TrimPrefix(url, env.url), "", nil, -1)
+		defer res.Body.Close()
+		io.Copy(io.Discard, res.Body)
+		return res.StatusCode
+	}
+	mint := func(tokenID, op string) string {
+		ins, err := env.store.BeginDownload(tokenID, "org/app", op, []byte("data-"+op))
+		if err != nil {
+			t.Fatalf("BeginDownload %s: %v", op, err)
+		}
+		return ins.URL
+	}
+
+	// Invalid flood first: two bad-token requests spend the invalid budget...
+	bad := env.url + DownloadPath + "does-not-exist"
+	if code := get(bad); code != http.StatusNotFound {
+		t.Fatalf("bad token #1: HTTP %d, want 404", code)
+	}
+	if code := get(bad); code != http.StatusNotFound {
+		t.Fatalf("bad token #2: HTTP %d, want 404", code)
+	}
+	// ...the third is refused on the invalid budget...
+	if code := get(bad); code != http.StatusTooManyRequests {
+		t.Fatalf("bad token #3: HTTP %d, want 429", code)
+	}
+	// ...but legitimate downloads are unaffected: they spend the valid budget.
+	if code := get(mint("alice", "op1")); code != http.StatusOK {
+		t.Fatalf("alice download after invalid flood: HTTP %d, want 200", code)
+	}
+	// The valid budget is keyed IP+token: alice spends hers...
+	if code := get(mint("alice", "op2")); code != http.StatusTooManyRequests {
+		t.Fatalf("alice second download: HTTP %d, want 429", code)
+	}
+	// ...while bob, behind the same IP, keeps his own budget.
+	if code := get(mint("bob", "op3")); code != http.StatusOK {
+		t.Fatalf("bob download: HTTP %d, want 200", code)
+	}
+}
+
+// TestPerTokenCapQuota checks that one token cannot hoard the global
+// capability pool: each token may hold at most maxCapsPerToken live
+// capabilities (uploads + downloads), enforced when minting upload caps and
+// download caps, while other tokens keep their own quota.
+func TestPerTokenCapQuota(t *testing.T) {
+	old := maxCapsPerToken
+	maxCapsPerToken = 3
+	t.Cleanup(func() { maxCapsPerToken = old })
+
+	env := newTestEnv(t)
+
+	// Upload path: three patch caps fit, a fourth is refused.
+	commits := []CommitMeta{metaFor([]byte("a")), metaFor([]byte("b")), metaFor([]byte("c"))}
+	if _, _, err := env.store.BeginUpload("alice", "org/app", "main", "", false, commits); err != nil {
+		t.Fatalf("BeginUpload within quota: %v", err)
+	}
+	if _, _, err := env.store.BeginUpload("alice", "org/app", "main", "", false, commits[:1]); err == nil {
+		t.Fatal("BeginUpload over quota succeeded, want refusal")
+	}
+
+	// Download path: three caps fit, a fourth is refused.
+	for _, op := range []string{"op1", "op2", "op3"} {
+		if _, err := env.store.BeginDownload("bob", "org/app", op, []byte("x")); err != nil {
+			t.Fatalf("BeginDownload %s within quota: %v", op, err)
+		}
+	}
+	if _, err := env.store.BeginDownload("bob", "org/app", "op4", []byte("x")); err == nil {
+		t.Fatal("BeginDownload over quota succeeded, want refusal")
+	}
+
+	// Another token keeps its own quota.
+	if _, err := env.store.BeginDownload("carol", "org/app", "op1", []byte("x")); err != nil {
+		t.Fatalf("carol BeginDownload: %v", err)
 	}
 }

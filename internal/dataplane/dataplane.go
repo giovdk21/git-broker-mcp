@@ -26,7 +26,9 @@
 //     so chunked encoding cannot bypass the limit. Uploaded bytes must
 //     match the sha256 declared in the authenticated MCP call, so a stolen
 //     upload URL cannot inject arbitrary content.
-//   - Rate limiting is per client IP across both endpoints.
+//   - Rate limiting is per client IP+token for requests carrying a live
+//     capability, with a coarser per-IP budget for invalid requests, across
+//     both endpoints.
 //   - Artifacts live in a broker-owned temp dir outside the scan roots,
 //     mode 0600, auto-reaped on use, TTL expiry, or invalidation.
 //   - sha256 is verified against declared metadata before anything is
@@ -41,7 +43,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -52,6 +53,7 @@ import (
 	"time"
 
 	"github.com/giovdk21/git-broker-mcp/internal/audit"
+	"github.com/giovdk21/git-broker-mcp/internal/ratelimit"
 )
 
 // URL path prefixes for the companion endpoints. The capability token is the
@@ -68,10 +70,14 @@ const (
 	DefaultSweepInterval = 15 * time.Second
 )
 
-// Rate limit: per client IP, sliding window, across both endpoints.
+// Rate limits, sliding window, across both endpoints: a request carrying a
+// live capability spends its token's budget (keyed client IP+token ID);
+// every other request spends a coarser per-IP budget, so flood traffic
+// cannot starve legitimate transfers sharing the same IP.
 const (
-	rateWindow = time.Minute
-	rateMax    = 120
+	rateWindow     = time.Minute
+	rateMax        = 120
+	rateInvalidMax = 60
 )
 
 // Aggregate quotas bounding pending state and artifacts, on top of the
@@ -92,6 +98,11 @@ const (
 	// goroutines, file descriptors, and artifact files.
 	maxConcurrentDownloads = 2
 )
+
+// maxCapsPerToken caps how many live capabilities (uploads + downloads) one
+// token may hold, so a single token cannot hoard the global pool and starve
+// other tokens. Var so tests can shrink it.
+var maxCapsPerToken = maxTotalCaps / 4
 
 // maxDownloadDuration bounds how long a single GET may stream an artifact,
 // the download-side mirror of maxUploadDuration: a slow-trickle reader
@@ -209,17 +220,18 @@ type Options struct {
 
 // Store holds capabilities, pending uploads, and the artifact dir.
 type Store struct {
-	mu          sync.Mutex
-	caps        map[string]*Capability
-	pending     map[string]*PendingUpload
-	dir         string
-	publicURL   string
-	uploadTTL   time.Duration
-	downloadTTL time.Duration
-	audit       *audit.Logger
-	now         func() time.Time
-	limiter     *rateLimiter
-	downloadSem chan struct{}
+	mu             sync.Mutex
+	caps           map[string]*Capability
+	pending        map[string]*PendingUpload
+	dir            string
+	publicURL      string
+	uploadTTL      time.Duration
+	downloadTTL    time.Duration
+	audit          *audit.Logger
+	now            func() time.Time
+	limiter        *ratelimit.Limiter
+	invalidLimiter *ratelimit.Limiter
+	downloadSem    chan struct{}
 
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -273,17 +285,18 @@ func NewStore(opts Options) (*Store, error) {
 		now = time.Now
 	}
 	s := &Store{
-		caps:        map[string]*Capability{},
-		pending:     map[string]*PendingUpload{},
-		dir:         dir,
-		publicURL:   strings.TrimSuffix(opts.PublicURL, "/"),
-		uploadTTL:   uploadTTL,
-		downloadTTL: downloadTTL,
-		audit:       opts.Audit,
-		now:         now,
-		limiter:     &rateLimiter{window: rateWindow, max: rateMax, hits: map[string][]time.Time{}},
-		downloadSem: make(chan struct{}, maxConcurrentDownloads),
-		stop:        make(chan struct{}),
+		caps:           map[string]*Capability{},
+		pending:        map[string]*PendingUpload{},
+		dir:            dir,
+		publicURL:      strings.TrimSuffix(opts.PublicURL, "/"),
+		uploadTTL:      uploadTTL,
+		downloadTTL:    downloadTTL,
+		audit:          opts.Audit,
+		now:            now,
+		limiter:        ratelimit.New(rateWindow, rateMax),
+		invalidLimiter: ratelimit.New(rateWindow, rateInvalidMax),
+		downloadSem:    make(chan struct{}, maxConcurrentDownloads),
+		stop:           make(chan struct{}),
 	}
 	s.wg.Add(1)
 	go func() {
@@ -423,6 +436,15 @@ func (s *Store) beginUpload(tokenID, repo, op string, pend *PendingUpload, metas
 	}
 	if pendingForToken >= maxPendingPerToken {
 		return "", nil, fmt.Errorf("too many outstanding upload requests for this token (%d); complete or let them expire first", pendingForToken)
+	}
+	capsForToken := 0
+	for _, c := range s.caps {
+		if c.TokenID == tokenID {
+			capsForToken++
+		}
+	}
+	if capsForToken+len(metas) > maxCapsPerToken {
+		return "", nil, fmt.Errorf("too many live capabilities for this token (%d of %d); complete or let them expire first", capsForToken, maxCapsPerToken)
 	}
 	if len(s.caps)+len(metas) > maxTotalCaps {
 		return "", nil, fmt.Errorf("data plane capability limit reached (%d); try again shortly", maxTotalCaps)
@@ -623,6 +645,15 @@ func (s *Store) finishDownload(tokenID, repo, op, path string, size int64, sha25
 	for _, p := range stale {
 		os.Remove(p)
 	}
+	capsForToken := 0
+	for _, c := range s.caps {
+		if c.TokenID == tokenID {
+			capsForToken++
+		}
+	}
+	if capsForToken+1 > maxCapsPerToken {
+		return nil, fmt.Errorf("too many live capabilities for this token (%d of %d); complete or let them expire first", capsForToken, maxCapsPerToken)
+	}
 	if len(s.caps) >= maxTotalCaps {
 		return nil, fmt.Errorf("data plane capability limit reached (%d); try again shortly", maxTotalCaps)
 	}
@@ -714,41 +745,6 @@ func (s *Store) auditLog(ev audit.Event) {
 	}
 }
 
-// rateLimiter is a per-key sliding-window limiter.
-type rateLimiter struct {
-	mu     sync.Mutex
-	window time.Duration
-	max    int
-	hits   map[string][]time.Time
-}
-
-func (l *rateLimiter) allow(key string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	cutoff := now.Add(-l.window)
-	h := l.hits[key]
-	kept := h[:0]
-	for _, t := range h {
-		if t.After(cutoff) {
-			kept = append(kept, t)
-		}
-	}
-	if len(kept) >= l.max {
-		l.hits[key] = kept
-		return false
-	}
-	l.hits[key] = append(kept, now)
-	if len(l.hits) > 1024 {
-		// Bound the key space: drop idle keys.
-		for k, v := range l.hits {
-			if len(v) == 0 || !v[len(v)-1].After(cutoff) {
-				delete(l.hits, k)
-			}
-		}
-	}
-	return true
-}
-
 // extractToken pulls the capability token from the URL path, rejecting
 // anything that is not exactly one path segment.
 func extractToken(path, prefix string) (string, bool) {
@@ -759,14 +755,30 @@ func extractToken(path, prefix string) (string, bool) {
 	return token, true
 }
 
-// clientIP returns the request's remote IP (without port) for rate-limit
-// keying. Falls back to the raw RemoteAddr when it cannot be split.
-func clientIP(r *http.Request) string {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+// allowRequest applies the data-plane rate limit to one request and reports
+// whether it may proceed. A request carrying a live capability spends its
+// token's budget, keyed by client IP+token ID, so one token's flood cannot
+// starve another token behind the same IP; every other request spends the
+// coarser per-IP budget for invalid requests. The capability claim in the
+// handlers revalidates everything under the store lock, so the lookup here
+// only picks the budget key. An unparseable path (empty token) simply spends
+// the invalid budget.
+func (s *Store) allowRequest(r *http.Request, token string, kind Kind) bool {
+	ip := ratelimit.ClientIP(r)
+	s.mu.Lock()
+	c, live := s.caps[token]
+	live = live && c.Kind == kind && !c.Used && !s.now().After(c.Expires)
+	if kind == KindUpload {
+		live = live && !c.InProgress
 	}
-	return host
+	limiter := s.invalidLimiter
+	key := ip
+	if live {
+		limiter = s.limiter
+		key = ip + "|" + c.TokenID
+	}
+	s.mu.Unlock()
+	return limiter.Allow(key, s.now())
 }
 
 // UploadHandler serves PUT /dp/upload/<token>. The capability URL is the
@@ -779,11 +791,11 @@ func (s *Store) UploadHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.limiter.allow(clientIP(r), s.now()) {
+	token, ok := extractToken(r.URL.Path, UploadPath)
+	if !s.allowRequest(r, token, KindUpload) {
 		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
-	token, ok := extractToken(r.URL.Path, UploadPath)
 	if !ok {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -958,11 +970,11 @@ func (s *Store) DownloadHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.limiter.allow(clientIP(r), s.now()) {
+	token, ok := extractToken(r.URL.Path, DownloadPath)
+	if !s.allowRequest(r, token, KindDownload) {
 		http.Error(w, "rate limit exceeded", http.StatusTooManyRequests)
 		return
 	}
-	token, ok := extractToken(r.URL.Path, DownloadPath)
 	if !ok {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
