@@ -446,6 +446,7 @@ func runServe(args []string) int {
 		Fetch:                    tools.NewFetchThrottle(cfg.Git.FetchThrottle()),
 		DataPlane:                dpStore,
 		Archive:                  cfg.Archive,
+		IdentityTools:            cfg.IdentityTools,
 		Endpoint:                 cfg.Server.Endpoint,
 		Forge:                    forgeExec,
 		DefaultMergeMethod:       cfg.Forge.MergeMethodOr(),

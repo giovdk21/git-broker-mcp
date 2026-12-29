@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/giovdk21/git-broker-mcp/internal/acl"
+	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 )
 
 // Identity tool + resolution tests. Fully offline: fixtures are local repos
@@ -233,5 +235,38 @@ func TestApplyCommitsRepoLocalIdentity(t *testing.T) {
 	// Content is untouched by the identity change.
 	if out.TreeSHA != gitOut(t, client, "rev-parse", "HEAD^{tree}") {
 		t.Errorf("head tree = %s, want client HEAD tree", out.TreeSHA)
+	}
+}
+
+// TestSetRepoIdentityDisabledByOperator checks the identity-tools gate: with
+// identity_tools.enabled false (the config default), set_repo_identity
+// refuses with an operator-facing error before any mutation, and the refusal
+// is audit-logged.
+func TestSetRepoIdentityDisabledByOperator(t *testing.T) {
+	integrationTest(t)
+	f := newRemoteFixture(t) // host clone carries local "Test User <test@example.com>"
+	d, auditBuf, _ := newWriteDeps(t, f.root, writerTokensLocal())
+	d.IdentityTools.Enabled = false
+
+	_, err := callTool(t, setRepoIdentityGuarded(d, "writer"), SetRepoIdentityInput{
+		repoInput: repoInput{Repo: "no-remote/org/app"},
+		Name:      "Alice Example",
+		Email:     "alice@example.com",
+		Confirm:   true,
+	})
+	var gerr *gitx.Error
+	if !errors.As(err, &gerr) || gerr.Code != CodeAuthzDenied {
+		t.Fatalf("err = %v, want authz_denied", err)
+	}
+	if !strings.Contains(gerr.Message, "identity_tools.enabled") {
+		t.Errorf("message missing enable instructions: %s", gerr.Message)
+	}
+	// No mutation: the repo-local identity is untouched.
+	if got := gitOut(t, f.host, "config", "--local", "user.name"); got != "Test User" {
+		t.Errorf("local user.name = %q, want Test User (untouched)", got)
+	}
+	// The refusal is audit-logged.
+	if !strings.Contains(auditBuf.String(), `"tool":"set_repo_identity"`) {
+		t.Errorf("audit log missing the refused call: %s", auditBuf.String())
 	}
 }

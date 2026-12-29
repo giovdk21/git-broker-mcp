@@ -62,6 +62,14 @@ Minimal example:
 | `archive.file_max_mb` | `64` | Per-file expanded size cap (MB) on archive extraction |
 | `archive.total_max_mb` | `512` | Total expanded size cap (MB) on archive extraction |
 | `archive.max_entries` | `100000` | Maximum tar entries accepted on archive extraction (files, directories, symlinks and metadata headers alike) |
+| `identity_tools.enabled` | `false` | Gates `set_repo_identity` / `rewrite_unpushed_identity` (config editor, General section); takes effect after a broker restart |
+
+The identity tools (`set_repo_identity`, `rewrite_unpushed_identity`) are
+disabled unless `identity_tools.enabled` is set: they mutate repo-local git
+config and rewrite local history, so the operator enables them deliberately,
+only when needed (see [ADR 0020](adr/0020-identity-tools-opt-in.md)). When
+disabled, both refuse with an error explaining how to enable them; toggling
+takes effect after restarting the broker.
 
 Push `allow`/`deny` rules scope **direct pushes** (the `push` tool) only.
 Merge-tier PR lifecycle — `create_pr`/`create_mr`, `update_pr`, `approve_pr`,

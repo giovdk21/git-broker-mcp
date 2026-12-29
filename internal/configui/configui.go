@@ -368,6 +368,11 @@ type advancedState struct {
 	ForgeTimeoutSeconds     int      `json:"forge_timeout_seconds,omitempty"`
 }
 
+// generalState carries the broker-wide switches shown in the General card.
+type generalState struct {
+	IdentityToolsEnabled bool `json:"identity_tools_enabled"`
+}
+
 // pageState is embedded in the initial page render.
 type pageState struct {
 	ConfigExisted bool                         `json:"config_existed"`
@@ -377,6 +382,7 @@ type pageState struct {
 	Tokens        []tokenState                 `json:"tokens"`
 	Grants        map[string]map[string]string `json:"grants"` // repo ID → token ID → tier
 	Advanced      advancedState                `json:"advanced"`
+	General       generalState                 `json:"general"`
 	ScanError     string                       `json:"scan_error,omitempty"`
 	// IdleTimeoutSeconds / IdleDeadlineUnix drive the page's idle countdown.
 	// The deadline is lastAct+IdleTimeout and moves on every request.
@@ -390,6 +396,7 @@ type saveRequest struct {
 	Tokens   []tokenState                 `json:"tokens"`
 	Grants   map[string]map[string]string `json:"grants"`
 	Advanced advancedState                `json:"advanced"`
+	General  generalState                 `json:"general"`
 }
 
 func pushStateOf(p *config.PushRules) *pushState {
@@ -474,6 +481,7 @@ func (s *Server) handlePage(w http.ResponseWriter, r *http.Request) {
 		Tokens:             []tokenState{},
 		Grants:             grantsOf(cfg),
 		Advanced:           advancedOf(cfg),
+		General:            generalState{IdentityToolsEnabled: cfg.IdentityTools.Enabled},
 		IdleTimeoutSeconds: int(s.opts.IdleTimeout / time.Second),
 		IdleDeadlineUnix:   s.idleDeadlineUnix(),
 	}
@@ -608,6 +616,7 @@ func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {
 	cfg.Forge.MergeMethod = req.Advanced.MergeMethod
 	cfg.Forge.DeleteBranch = req.Advanced.DeleteBranch
 	cfg.Forge.TimeoutSeconds = req.Advanced.ForgeTimeoutSeconds
+	cfg.IdentityTools.Enabled = req.General.IdentityToolsEnabled
 
 	// Tokens: repo-centric grants from the client are translated back into
 	// the token-centric file schema. Secrets of existing tokens are filled

@@ -47,6 +47,7 @@ func fakeRepo(t *testing.T, root, rel, origin string) {
 func richConfig(t *testing.T, root string) *config.Config {
 	t.Helper()
 	return &config.Config{
+		IdentityTools: config.IdentityToolsConfig{Enabled: true},
 		Server: config.ServerConfig{
 			Listen:         "127.0.0.1:8765",
 			Endpoint:       "/mcp",
@@ -185,6 +186,7 @@ func saveRequestFromState(st pageState) saveRequest {
 		Tokens:   tokens,
 		Grants:   st.Grants,
 		Advanced: st.Advanced,
+		General:  st.General,
 	}
 }
 
@@ -312,6 +314,9 @@ func TestSaveRoundTrip(t *testing.T) {
 	if after.Git.HomeDir != cfg.Git.HomeDir {
 		t.Errorf("git.home_dir not preserved: %q", after.Git.HomeDir)
 	}
+	if !after.IdentityTools.Enabled {
+		t.Errorf("identity_tools.enabled not preserved through the editor")
+	}
 	// Explicit empty deny survived the trip through the editor.
 	trusted := after.Tokens["agent-trusted"]
 	if trusted.Push == nil || trusted.Push.Deny == nil || len(trusted.Push.Deny) != 0 {
@@ -380,6 +385,7 @@ func TestSaveAppliesEdits(t *testing.T) {
 	req.Tokens = append(req.Tokens, tokenState{ID: "agent-new", Secret: "newsecret-0123456789abcdef"})
 	req.Grants["github.com/org/app"]["agent-new"] = "read"
 	req.Advanced.Listen = "127.0.0.1:9999"
+	req.General.IdentityToolsEnabled = false
 
 	var saveResp map[string]any
 	if code := postJSON(t, pageURL(s, ts)+"api/save", req, &saveResp); code != http.StatusOK {
@@ -401,6 +407,9 @@ func TestSaveAppliesEdits(t *testing.T) {
 	}
 	if after.Server.Listen != "127.0.0.1:9999" {
 		t.Errorf("listen = %q, want edited value", after.Server.Listen)
+	}
+	if after.IdentityTools.Enabled {
+		t.Errorf("identity_tools.enabled = true, want the edited false")
 	}
 	// Existing token secrets were filled from the loaded config (the page
 	// never carried them).

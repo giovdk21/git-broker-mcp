@@ -37,10 +37,24 @@ type SetRepoIdentityOutput struct {
 //
 // The broker cannot prompt a human, so the confirm flag makes the client
 // attest it asked the user first; the guard tier (read+commit) gates the
+// identityToolsGate returns the operator-facing refusal when the identity
+// tools are disabled (config identity_tools.enabled), else nil. Both
+// set_repo_identity and rewrite_unpushed_identity call it first, before
+// any lookup or mutation.
+func identityToolsGate(d *Deps, tool string) error {
+	if d.IdentityTools.Enabled {
+		return nil
+	}
+	return &gitx.Error{Code: CodeAuthzDenied, Message: fmt.Sprintf("%s is disabled by the operator: set identity_tools.enabled in the broker config (config editor, General section) and restart the broker, then retry", tool)}
+}
+
 // mutation itself, and the change is audit-logged with name and email.
 func setRepoIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[SetRepoIdentityInput, SetRepoIdentityOutput] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in SetRepoIdentityInput) (*mcp.CallToolResult, SetRepoIdentityOutput, error) {
 		var out SetRepoIdentityOutput
+		if err := identityToolsGate(d, "set_repo_identity"); err != nil {
+			return nil, out, err
+		}
 		if !in.Confirm {
 			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "confirm must be true: the agent must ask the user for the name and email before setting the repo identity"}
 		}

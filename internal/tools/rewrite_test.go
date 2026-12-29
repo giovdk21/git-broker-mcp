@@ -1,10 +1,13 @@
 package tools
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 )
 
 // Recovery-tool tests: rewrite_unpushed_identity. Fully offline, real git.
@@ -324,5 +327,37 @@ func TestRewriteUnpushedIdentityNoRemote(t *testing.T) {
 	}
 	if got := gitOut(t, host, "rev-parse", out.BackupRef); got != oldTip {
 		t.Errorf("backup ref = %q, want old tip %q", got, oldTip)
+	}
+}
+
+// TestRewriteUnpushedIdentityDisabledByOperator checks the identity-tools
+// gate on the rewrite path: with identity_tools.enabled false, the tool
+// refuses before any lookup or mutation — HEAD and the repo-local identity
+// stay untouched.
+func TestRewriteUnpushedIdentityDisabledByOperator(t *testing.T) {
+	integrationTest(t)
+	f := newRemoteFixture(t)
+	d, _, _ := newWriteDeps(t, f.root, writerTokensLocal())
+	mustSetIdentity(t, d, "no-remote/org/app", "Alice", "alice@example.com")
+	// Re-disable after mustSetIdentity (which needs the gate open).
+	d.IdentityTools.Enabled = false
+
+	writeFile(t, f.host, "a.txt", "a\n")
+	commitAll(t, f.host, "local one")
+	oldTip := gitOut(t, f.host, "rev-parse", "HEAD")
+
+	_, err := callTool(t, rewriteUnpushedIdentityTool(d, "writer"), RewriteUnpushedIdentityInput{
+		repoInput: repoInput{Repo: "no-remote/org/app"},
+		Confirm:   true,
+	})
+	var gerr *gitx.Error
+	if !errors.As(err, &gerr) || gerr.Code != CodeAuthzDenied {
+		t.Fatalf("err = %v, want authz_denied", err)
+	}
+	if !strings.Contains(gerr.Message, "identity_tools.enabled") {
+		t.Errorf("message missing enable instructions: %s", gerr.Message)
+	}
+	if got := gitOut(t, f.host, "rev-parse", "HEAD"); got != oldTip {
+		t.Errorf("HEAD = %s, want %s (untouched)", got, oldTip)
 	}
 }

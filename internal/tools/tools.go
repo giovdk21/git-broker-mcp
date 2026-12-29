@@ -62,6 +62,11 @@ type Deps struct {
 	// bootstrap_import upload + clone download share one set). The zero
 	// value applies the defaults.
 	Archive config.ArchiveConfig
+	// IdentityTools holds the identity-tools gate (config identity_tools
+	// section): when disabled, set_repo_identity and
+	// rewrite_unpushed_identity refuse with an operator-facing error. The
+	// zero value keeps them disabled.
+	IdentityTools config.IdentityToolsConfig
 	// Endpoint is the MCP endpoint path used for request dispatch
 	// (default "/mcp").
 	Endpoint string

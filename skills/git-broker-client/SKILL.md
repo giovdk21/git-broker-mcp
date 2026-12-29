@@ -91,6 +91,10 @@ the link file:
   `rewrite_unpushed_identity` re-identifies UNPUBLISHED commits only (never
   published history, never a force-push): call it with `confirm: false` first,
   show the user the plan, then again with `confirm: true`.
+  Both identity tools are disabled unless the operator enabled
+  `identity_tools.enabled` (config editor, General section) and restarted the
+  broker — if a call refuses as "disabled by the operator", tell the user how
+  to enable it, and remind them to disable it again when done.
 - Push tier (`read+commit+push`): `push`, `add_pr_comment` — spend host
   credentials against origin/forge.
 - Merge tier (`read+commit+push+merge`): `create_pr` / `create_mr`,
@@ -163,6 +167,9 @@ Fix flow:
 4. Retry `push`, then re-verify sync state with `verify` / `pull` — your
    `base_sha` bookkeeping is stale after a rewrite; tree hashes are the
    source of truth.
+5. Remind the user to disable `identity_tools.enabled` again (config editor,
+   General section, then restart the broker) — the identity tools are meant
+   to be enabled only while needed.
 
 **GitLab** — there is no user-level push block (that is an open GitLab
 feature request, gitlab-org/gitlab#24579); the problem shows up as

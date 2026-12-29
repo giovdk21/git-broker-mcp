@@ -17,6 +17,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/acl"
 	"github.com/giovdk21/git-broker-mcp/internal/audit"
 	"github.com/giovdk21/git-broker-mcp/internal/auth"
+	"github.com/giovdk21/git-broker-mcp/internal/config"
 	"github.com/giovdk21/git-broker-mcp/internal/dataplane"
 	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
@@ -123,19 +124,20 @@ func newTierFixture(t *testing.T) *tierFixture {
 	t.Cleanup(store.Close)
 
 	handler := tools.NewHandler(&tools.Deps{
-		ACL:         aclDB,
-		Scanner:     scanner,
-		Audit:       auditLog,
-		Auth:        authenticator,
-		Author:      "Test Broker <test@host.local>",
-		AuthorName:  "Test Broker",
-		AuthorEmail: "test@host.local",
-		Version:     "test",
-		Git:         executor,
-		Locks:       gitx.NewLocker(),
-		Fetch:       tools.NewFetchThrottle(time.Minute),
-		DataPlane:   store,
-		Endpoint:    "/mcp",
+		ACL:           aclDB,
+		Scanner:       scanner,
+		Audit:         auditLog,
+		Auth:          authenticator,
+		Author:        "Test Broker <test@host.local>",
+		AuthorName:    "Test Broker",
+		AuthorEmail:   "test@host.local",
+		Version:       "test",
+		Git:           executor,
+		Locks:         gitx.NewLocker(),
+		Fetch:         tools.NewFetchThrottle(time.Minute),
+		DataPlane:     store,
+		Endpoint:      "/mcp",
+		IdentityTools: config.IdentityToolsConfig{Enabled: true},
 	})
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)

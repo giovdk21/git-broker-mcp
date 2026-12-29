@@ -282,6 +282,14 @@
     <div id="repos-body"></div>
   </section>
 
+  <!-- General: broker-wide switches -->
+  <section class="card">
+    <h2>General</h2>
+    <p class="hint">Broker-wide switches that apply regardless of token or repository.</p>
+    <p><label for="gen-identity-tools"><input id="gen-identity-tools" type="checkbox"> Allow identity tools — set_repo_identity and rewrite_unpushed_identity</label></p>
+    <p class="hint">Lets agents holding a commit-tier token set a repo's git identity and rewrite its unpushed commits (a backup ref is kept). Leave disabled unless needed — enable only when required and disable again when done. Takes effect after restarting the broker.</p>
+  </section>
+
   <!-- Advanced: infrequently-changed fields -->
   <section class="card">
     <details class="advanced" id="advanced-details">
@@ -986,6 +994,7 @@ $('save-btn').addEventListener('click', async () => {
       })),
       grants: state.grants,
       advanced: readAdvanced(),
+      general: { identity_tools_enabled: $('gen-identity-tools').checked },
     };
     await api('api/save', req);
     state.saved = true;
@@ -1008,6 +1017,7 @@ function renderAll() {
 }
 
 fillAdvanced();
+$('gen-identity-tools').checked = !!(STATE.general && STATE.general.identity_tools_enabled);
 renderAll();
 if (state.roots.length > 0) {
   renderScanStatus(state.repos.length + (state.repos.length === 1 ? ' repository' : ' repositories') + ' found (from the saved config).');

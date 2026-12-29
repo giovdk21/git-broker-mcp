@@ -68,6 +68,9 @@ type RewriteUnpushedIdentityOutput struct {
 func rewriteUnpushedIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[RewriteUnpushedIdentityInput, RewriteUnpushedIdentityOutput] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in RewriteUnpushedIdentityInput) (*mcp.CallToolResult, RewriteUnpushedIdentityOutput, error) {
 		var out RewriteUnpushedIdentityOutput
+		if err := identityToolsGate(d, "rewrite_unpushed_identity"); err != nil {
+			return nil, out, err
+		}
 		repo, err := d.findRepo(in.Repo)
 		if err != nil {
 			return nil, out, err

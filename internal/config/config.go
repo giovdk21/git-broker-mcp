@@ -47,15 +47,16 @@ func DefaultPath() (string, error) {
 
 // Config is the root of the broker configuration file.
 type Config struct {
-	Server         ServerConfig      `json:"server"`
-	Scan           ScanConfig        `json:"scan"`
-	ForgeOverrides map[string]string `json:"forge_overrides,omitempty"`
-	HostIdentity   HostIdentity      `json:"host_identity"`
-	Tokens         map[string]Token  `json:"tokens"`
-	Audit          AuditConfig       `json:"audit"`
-	Git            GitConfig         `json:"git,omitempty"`
-	Forge          ForgeConfig       `json:"forge,omitempty"`
-	Archive        ArchiveConfig     `json:"archive,omitempty"`
+	Server         ServerConfig        `json:"server"`
+	Scan           ScanConfig          `json:"scan"`
+	ForgeOverrides map[string]string   `json:"forge_overrides,omitempty"`
+	HostIdentity   HostIdentity        `json:"host_identity"`
+	Tokens         map[string]Token    `json:"tokens"`
+	Audit          AuditConfig         `json:"audit"`
+	Git            GitConfig           `json:"git,omitempty"`
+	Forge          ForgeConfig         `json:"forge,omitempty"`
+	Archive        ArchiveConfig       `json:"archive,omitempty"`
+	IdentityTools  IdentityToolsConfig `json:"identity_tools,omitempty"`
 }
 
 // ServerConfig configures the MCP HTTP listener.
@@ -216,6 +217,14 @@ const DefaultForgeTimeout = 60 * time.Second
 // memory: extraction and transfer stream, but a small compressed archive
 // can expand to many GB (decompression bomb) from an untrusted client,
 // filling a shared host disk.
+// IdentityToolsConfig gates the repo-identity convenience tools
+// (set_repo_identity and rewrite_unpushed_identity). Disabled by default:
+// the operator enables them deliberately, only when needed, and disables
+// them again when done.
+type IdentityToolsConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
 type ArchiveConfig struct {
 	// UploadMaxMB caps the compressed archive size — both for client
 	// uploads (bootstrap_import declares its size against this cap) and

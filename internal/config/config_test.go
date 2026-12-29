@@ -414,3 +414,30 @@ func TestLoadArchiveSection(t *testing.T) {
 		t.Errorf("archive = %+v", loaded.Archive)
 	}
 }
+
+func TestLoadIdentityToolsSection(t *testing.T) {
+	// Absent section loads as disabled (the default).
+	cfg := validConfig(t)
+	if cfg.IdentityTools.Enabled {
+		t.Fatalf("validConfig has identity tools enabled")
+	}
+	path := writeConfigFile(t, cfg)
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.IdentityTools.Enabled {
+		t.Errorf("absent identity_tools section loaded as enabled")
+	}
+
+	// Explicit section round-trips.
+	cfg.IdentityTools = IdentityToolsConfig{Enabled: true}
+	path = writeConfigFile(t, cfg)
+	loaded, err = Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !loaded.IdentityTools.Enabled {
+		t.Errorf("identity_tools.enabled = false, want true")
+	}
+}

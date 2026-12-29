@@ -20,6 +20,7 @@ import (
 	"github.com/giovdk21/git-broker-mcp/internal/acl"
 	"github.com/giovdk21/git-broker-mcp/internal/audit"
 	"github.com/giovdk21/git-broker-mcp/internal/auth"
+	"github.com/giovdk21/git-broker-mcp/internal/config"
 	"github.com/giovdk21/git-broker-mcp/internal/dataplane"
 	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
@@ -139,17 +140,18 @@ func newWriteDeps(t *testing.T, root string, tokens []acl.TokenConfig) (*Deps, *
 	}
 	env := newDPEnv(t, auditLog, ids...)
 	return &Deps{
-		ACL:         aclDB,
-		Scanner:     scanner,
-		Audit:       auditLog,
-		Author:      "Test Broker <test@host.local>",
-		AuthorName:  "Test Broker",
-		AuthorEmail: "test@host.local",
-		Version:     "test",
-		Git:         executor,
-		Locks:       gitx.NewLocker(),
-		Fetch:       NewFetchThrottle(time.Minute),
-		DataPlane:   env.store,
+		ACL:           aclDB,
+		Scanner:       scanner,
+		Audit:         auditLog,
+		Author:        "Test Broker <test@host.local>",
+		AuthorName:    "Test Broker",
+		AuthorEmail:   "test@host.local",
+		Version:       "test",
+		Git:           executor,
+		Locks:         gitx.NewLocker(),
+		Fetch:         NewFetchThrottle(time.Minute),
+		DataPlane:     env.store,
+		IdentityTools: config.IdentityToolsConfig{Enabled: true},
 	}, auditBuf, env
 }
 
