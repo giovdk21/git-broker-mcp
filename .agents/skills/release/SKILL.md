@@ -28,7 +28,9 @@ Follows the agentskills.io SKILL.md convention; also loadable by Vibe from
    - Working tree clean, on `master`, HEAD pushed to `origin/master`.
    - CI green on HEAD: `gh run list --limit 1`.
    - `goreleaser check` (install locally if missing:
-     `go install github.com/goreleaser/goreleaser/v2@latest`).
+     `go install github.com/goreleaser/goreleaser/v2@v2.20.6`). The version is
+     pinned to match `.github/workflows/release.yml`; when updating, bump both
+     and prefer releases at least 14 days old.
    - Dry-run the release body and inspect it:
      `goreleaser release --clean --skip=publish,announce,validate`, then read
      `dist/CHANGELOG.md`. Do NOT use `--snapshot` for this — snapshot mode

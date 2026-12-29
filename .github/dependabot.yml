@@ -1,0 +1,9 @@
+version: 2
+updates:
+  # Keeps the pinned action SHAs in .github/workflows/ up to date.
+  # Before merging a bump PR, check the linked release is at least 14 days
+  # old — the same freshness rule cmd/dep-age-gate enforces for Go modules.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
