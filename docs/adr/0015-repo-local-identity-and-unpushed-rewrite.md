@@ -35,8 +35,10 @@ creation, so that file already carried the operator's intended default.
   `confirm: true` rewrites to the repo's current repo-local identity. Commit
   objects are rebuilt in Go (`cat-file` + `hash-object`, never a shell),
   preserving trees, parents (mapped), dates, messages and all other headers
-  byte-for-byte. A backup ref (`refs/heads/backup/pre-identity-rewrite-<ts>`)
-  preserves the old tip; the branch ref is updated with an old-value guard;
+  byte-for-byte — including `gpgsig`, whose preservation is reasoned in
+  Alternatives considered below. A backup ref
+  (`refs/heads/backup/pre-identity-rewrite-<ts>`) preserves the old tip; the
+  branch ref is updated with an old-value guard;
   a detail audit event records old/new tip and count. The tool never pushes.
 - The config `host_identity` field stays required in the schema; removing it
   is deferred (breaking change for existing `config.json` files).
@@ -56,6 +58,16 @@ creation, so that file already carried the operator's intended default.
   gap (stale emails, wrong attribution) with no in-broker fix.
 - Remove `host_identity` from the config schema: deferred — breaking change
   for every existing `config.json`.
+- Strip the `gpgsig` header (and its continuation lines) when rewriting:
+  declined — the broker never creates signed commits (`apply_commits`,
+  `bootstrap_import`, and the rewrite all pin `commit.gpgsign=false`, and it
+  holds no signing key), so repos that require signed commits are already
+  outside the workflow this tool targets; a push to such a repo fails cleanly
+  and atomically at the forge (GitHub "Require signed commits", GitLab
+  "Reject unsigned commits") and no force-push exists to overwrite anything.
+  Strip/refuse logic would solve for a workflow that does not exist; the
+  preserved-but-no-longer-verifying signature is accepted and documented as
+  a known limitation instead.
 
 ## Consequences
 
@@ -76,8 +88,15 @@ creation, so that file already carried the operator's intended default.
   first, and by the non-fast-forward failure above.
 - With no remote-tracking refs the range is the whole current-branch
   history (intended: the pre-first-push wrong-email fix).
-- Commit signing is out of scope (known limitation, docs/known-limitations.md);
-  broker-side signing is deferred to a superseding ADR (see reopen list below).
+- Commit signing is out of scope: the broker pins `commit.gpgsign=false` on
+  every commit it creates and holds no signing key, so repos that require
+  signed commits reject broker pushes in general — outside the workflow this
+  tool targets (operational detail: docs/known-limitations.md). Because the
+  rewrite preserves all headers byte-for-byte, a rewritten commit that was
+  signed keeps a `gpgsig` that no longer verifies (the signature covers the
+  author/committer lines the rewrite changes); this edge is accepted for the
+  reasons given in Alternatives considered. Broker-side signing with a
+  host-held key is deferred to a superseding ADR (see reopen list below).
 - The what is locked in by tests (`internal/tools/identity_test.go`,
   `rewrite_test.go`, `tier_split_test.go`) and docs (README,
   `docs/configuration.md`, client skill).
