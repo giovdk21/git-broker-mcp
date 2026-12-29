@@ -31,6 +31,10 @@ func TestParsePatchBinaryResultSizeRealGit(t *testing.T) {
 	if _, err := rand.Read(content); err != nil {
 		t.Fatal(err)
 	}
+	// Force a NUL byte: git only treats a file as binary when one appears in
+	// the first 8000 bytes, and 1000 random bytes have a ~2% chance of none,
+	// which made git emit a text patch and flaked this test.
+	content[0] = 0
 	if err := os.WriteFile(filepath.Join(dir, "blob.bin"), content, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +137,9 @@ func TestBinaryRoundTripIntegration(t *testing.T) {
 	if _, err := rand.Read(content); err != nil {
 		t.Fatal(err)
 	}
+	// Force a NUL byte so git always detects the file as binary; see
+	// TestParsePatchBinaryResultSizeRealGit for why random data alone flakes.
+	content[0] = 0
 	if err := os.WriteFile(filepath.Join(client, "blob.bin"), content, 0o644); err != nil {
 		t.Fatal(err)
 	}
