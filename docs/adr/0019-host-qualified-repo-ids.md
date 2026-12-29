@@ -108,10 +108,25 @@ the decisions above are unchanged, these points tighten them:
   guard in `Executor.Run` (refusing a repo with no origin slug, now before
   the auth preflight) is therefore live for exactly the repos it describes
   instead of unreachable.
+- **Slug case is preserved deliberately.** Only the host is lowercased;
+  slugs keep their origin casing. On case-insensitive forges (GitHub,
+  GitLab) two origins differing only in slug case are the same repo and
+  cannot coexist, so case variants fragment into distinct IDs — each
+  casing needs its own grant, which is safe. Lowercasing slugs was
+  declined: on case-sensitive hosts, repos differing only by case are
+  genuinely distinct, and merging them into one ID would authorize the
+  wrong repo.
+- **Remaining origin-parsing edge case, stated here so this ADR stands
+  alone:** scp-like SSH forms with bracketed IPv6 literals
+  (`git@[::1]:org/app.git`) misparse — the scp-like host pattern cannot
+  match brackets, so the origin yields a malformed ID instead of a clean
+  fallback; the URL form (`ssh://git@[::1]/org/app.git`) parses correctly.
+  Non-canonical percent-encoding is covered by the rejection bullet above.
+  `docs/known-limitations.md` carries the operator-facing summary of these
+  behaviors as a convenience pointer; this ADR is the record.
 - Docs clarify that a repo sitting directly at a scan root gets
-  `no-remote/<root folder name>`, and `docs/known-limitations.md` records
-  the slug-case preservation rationale and the remaining origin-parsing edge
-  cases (scp-like bracketed-IPv6 misparse).
+  `no-remote/<root folder name>`; the case-preservation consequence (each
+  casing needs its own grant) is stated in the slug-case bullet above.
 
 *(Amendment note, 2026-12-29, pre-push: per docs/adr/README.md, unpushed
 ADRs may still be amended; this ADR has not been pushed.)*

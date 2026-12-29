@@ -1,23 +1,11 @@
 # Architecture Decision Records
 
-Lightweight ADRs for git-broker-mcp. They record the **why** behind decisions:
-context, alternatives considered and declined, and consequences. The **what** is
-locked in by tests and the docs (`README.md`, `docs/`); ADRs stay short and
-standalone — no references to internal planning files.
-
-Conventions:
-
-- One file per decision: `NNNN-short-slug.md`, zero-padded sequential numbers,
-  never reused.
-- The status line has exactly two values: `accepted` (written once, at
-  creation) and `superseded by NNNN`.
-- Accepted ADRs are **immutable**: a changed decision is a new ADR that
-  supersedes the old one. The only edit ever made to an accepted ADR is
-  flipping its status line to `superseded by NNNN` — that line is the
-  supersession banner. *(Clarified 2026-12-26: an accepted ADR that has not
-  been pushed yet may still be amended in place; once pushed, it is
-  immutable.)*
-- Template: [`template.md`](template.md).
+ADRs for git-broker-mcp are managed via the `adr` skill:
+[`.agents/skills/adr/SKILL.md`](../../.agents/skills/adr/SKILL.md) — read it
+before creating, amending, or superseding any ADR. It carries the conventions
+(numbering, status values, immutability, self-containedness) and the template
+(`references/template.md` within the skill directory). This file holds only
+the index.
 
 ## Index
 

@@ -74,9 +74,7 @@ noted where they exist.
   `org/repo` are the same repo and cannot coexist), two origin URLs that
   differ only in slug case yield two distinct IDs: the dedup will not merge
   them and each casing needs its own grant. Use the origin URL exactly as
-  the forge provides it. Slugs are deliberately not lowercased: case-sensitive
-  hosts can host genuinely distinct repos that differ only by case, and
-  merging those into one ID would authorize the wrong repo.
+  the forge provides it.
 - **Some origin spellings do not yield a remote identity.** Origins with
   non-canonical percent-encoding (e.g. `https://github.com/org%2Fapp.git`,
   which decodes to the same path as `org/app`) are rejected by the parser and
