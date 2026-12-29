@@ -82,7 +82,9 @@ Two further interactions to know about:
   (or `Origin: https://broker.example.lan` in the hostname style), so that
   is the origin to allowlist (above). It must match `server.public_url`
   exactly — same scheme, host, and port. Non-browser clients send no
-  `Origin` header and pass validation regardless.
+  `Origin` header and pass validation regardless. The proxy templates below
+  rewrite `Host` to the upstream, which is what makes this allowlist the
+  operative check for browser clients (see the Caddy notes).
 - **Rate limits key on the connection's remote address.** Behind a proxy
   every request arrives from the proxy's IP. Data-plane requests carrying a
   live capability are limited per IP+token (120 per sliding 60 s window), so
@@ -151,6 +153,11 @@ https://192.168.1.10:8443 {
 	# MCP endpoint (Streamable HTTP): long-lived requests, streaming
 	# responses. flush_interval -1 disables response buffering.
 	reverse_proxy /mcp* http://127.0.0.1:8765 {
+		# Load-bearing (see Notes): rewrite Host to the upstream. The MCP
+		# SDK rejects non-loopback Host headers on loopback connections
+		# (DNS-rebinding protection) with 403 "invalid Host header", and
+		# Caddy otherwise passes the client's Host through unchanged.
+		header_up Host {upstream_hostport}
 		flush_interval -1
 		transport http {
 			# Tool calls (fetch, apply_commits, …) can take minutes
@@ -162,6 +169,10 @@ https://192.168.1.10:8443 {
 	# Data plane: uploads stream for up to 10 minutes (the broker's
 	# maxUploadDuration); downloads stream large archives.
 	reverse_proxy /dp/* http://127.0.0.1:8765 {
+		# Same Host rewrite as /mcp* (see Notes): browser Origin checks
+		# fall through to server.allowed_origins only when the Host the
+		# broker sees differs from the Origin host.
+		header_up Host {upstream_hostport}
 		flush_interval -1
 		transport http {
 			response_header_timeout 0
@@ -190,6 +201,22 @@ Notes:
   the hostname variant, which absorbs IP changes with a single DNS update.
 - Only `/mcp*` and `/dp/*` are proxied; everything else gets Caddy's 404.
   The broker dispatches those two prefixes internally.
+- **The `header_up Host {upstream_hostport}` rewrite is load-bearing.** The
+  MCP Go SDK serving `/mcp` enforces DNS-rebinding protection: a request
+  arriving on a loopback address — every proxied connection, since the
+  broker listens on `127.0.0.1:8765` — with a non-loopback `Host` header is
+  rejected with `403 Forbidden: invalid Host header "..."`. Caddy passes the
+  client's `Host` through unchanged by default, which is exactly that
+  pattern; the rewrite makes the broker see `Host: 127.0.0.1:8765` and the
+  check passes. Direct (unproxied) clients are unaffected. The rewrite also
+  matters for browser clients on both prefixes: Origin validation consults
+  `server.allowed_origins` only when the `Host` the broker sees differs from
+  the `Origin` host, and a same-host `https` origin is rejected outright
+  behind a TLS-terminating proxy (the upstream leg is plain HTTP, so the
+  broker cannot see the client's TLS state). nginx rewrites `Host` to the
+  upstream by default — which is why the nginx example needs no such line;
+  Caddy does not. Symptoms of a missing rewrite: `403 invalid Host header`
+  on `/mcp` (any client) or `403 origin not allowed` from a browser client.
 - `flush_interval -1` flushes every write immediately — required for the
   MCP Streamable HTTP event streams and for progress-visible transfers.
 - The timeouts are deliberately generous: an upload capability, once
@@ -255,6 +282,13 @@ catches all if you prefer). The nginx-specific gotchas are
 `proxy_read_timeout` (default 60 s kills long streams), and
 `proxy_request_buffering` (default on: request bodies are spooled to disk
 before being forwarded).
+
+One default nginx gets right: it rewrites `Host` to the upstream
+(`proxy_set_header Host $proxy_host`), which satisfies both the MCP SDK's
+loopback-`Host` check and the broker's Origin fall-through described in the
+Caddy notes — no extra line needed. Overriding it (e.g.
+`proxy_set_header Host $host;`) reintroduces those 403s; keep the default or
+set `proxy_set_header Host $proxy_host;` explicitly.
 
 ## The config editor does not go through the proxy
 
