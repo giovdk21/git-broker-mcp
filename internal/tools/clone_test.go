@@ -83,7 +83,7 @@ func TestCloneRepoHappyPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	extractDir := filepath.Join(t.TempDir(), "extract")
-	if _, err := extractArchive(archivePath, extractDir, 1<<20, 1<<20); err != nil {
+	if _, err := extractArchive(archivePath, extractDir, 1<<20, 1<<20, 100000); err != nil {
 		t.Fatalf("extract downloaded archive: %v", err)
 	}
 
@@ -152,7 +152,7 @@ func TestCloneRepoBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 	extractDir := filepath.Join(t.TempDir(), "extract")
-	if _, err := extractArchive(archivePath, extractDir, 1<<20, 1<<20); err != nil {
+	if _, err := extractArchive(archivePath, extractDir, 1<<20, 1<<20, 100000); err != nil {
 		t.Fatalf("extract feature archive: %v", err)
 	}
 	if data, err := os.ReadFile(filepath.Join(extractDir, "feature.txt")); err != nil || string(data) != "feature work\n" {

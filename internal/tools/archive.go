@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -92,7 +93,7 @@ func bootstrapImport(d *Deps, tokenID string) mcp.ToolHandlerFor[BootstrapImport
 				return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "create extract dir: " + err.Error()}
 			}
 			defer os.RemoveAll(destDir)
-			files, err := extractArchive(artifactPath, destDir, d.Archive.FileMaxBytes(), d.Archive.TotalMaxBytes())
+			files, err := extractArchive(artifactPath, destDir, d.Archive.FileMaxBytes(), d.Archive.TotalMaxBytes(), d.Archive.EntryCap())
 			if err != nil {
 				return nil, out, err
 			}
@@ -391,6 +392,46 @@ func pathAncestors(p string) []string {
 	return out
 }
 
+// errArchiveStreamCap is returned by streamCapReader once the decompressed
+// byte budget is exhausted; extractArchive maps it to a too-large refusal.
+var errArchiveStreamCap = errors.New("archive decompressed stream cap exceeded")
+
+// archiveEntryStreamAllowance is the per-entry decompressed-byte allowance
+// the stream cap grants beyond the content caps: one 512-byte tar header,
+// up to 512 bytes of padding, and the PAX/GNU metadata headers (long path
+// or link names) attached to the entry.
+const archiveEntryStreamAllowance = 8192
+
+// streamCapReader bounds the total number of decompressed bytes read from
+// the gzip stream. Every byte the tar reader consumes — entry headers,
+// file content, padding, and the PAX/GNU metadata headers it processes
+// internally — flows through this reader, so the cap bounds the
+// decompression work an archive can force no matter how the bytes are
+// labelled. Once the budget is exhausted, a one-byte probe distinguishes a
+// stream that ended exactly at the cap (clean EOF) from one that continues
+// (refusal).
+type streamCapReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (s *streamCapReader) Read(p []byte) (int, error) {
+	if s.remaining <= 0 {
+		var probe [1]byte
+		n, err := s.r.Read(probe[:])
+		if n == 0 && err == io.EOF {
+			return 0, io.EOF
+		}
+		return 0, errArchiveStreamCap
+	}
+	if int64(len(p)) > s.remaining {
+		p = p[:s.remaining]
+	}
+	n, err := s.r.Read(p)
+	s.remaining -= int64(n)
+	return n, err
+}
+
 // extractArchive streams the tar.gz at archivePath into destDir (created by
 // the caller), validating every entry against the same hardening rules the
 // patch path enforces: repo-relative paths (validateWritePath: no traversal,
@@ -401,9 +442,14 @@ func pathAncestors(p string) []string {
 // (validateSymlinkTarget). Size caps are enforced from the tar header
 // sizes — which in the tar format are the true expanded sizes, so a header
 // cannot lie — before anything is written, with a LimitReader as
-// defense-in-depth. Returns the extracted repo-relative paths in archive
-// order (the set a rollback may delete). Any failure removes destDir.
-func extractArchive(archivePath, destDir string, fileCap, totalCap int64) ([]string, error) {
+// defense-in-depth. Two further caps bound what the size caps do not see:
+// maxEntries bounds the number of tar headers processed (empty entries add
+// zero content bytes but each still costs a creation), and a derived
+// decompressed-stream cap bounds every byte the gzip/tar layer reads,
+// including the PAX/GNU metadata headers the tar reader consumes
+// internally. Returns the extracted repo-relative paths in archive order
+// (the set a rollback may delete). Any failure removes destDir.
+func extractArchive(archivePath, destDir string, fileCap, totalCap int64, maxEntries int) ([]string, error) {
 	fail := func(err error) ([]string, error) {
 		os.RemoveAll(destDir)
 		return nil, err
@@ -418,18 +464,30 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64) ([]str
 		return fail(&gitx.Error{Code: CodeInvalidArg, Message: "archive is not gzip-compressed (want tar.gz)"})
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	// The stream cap bounds all decompressed bytes — headers, content,
+	// padding and metadata alike — derived from the content caps plus a
+	// per-entry allowance; maxEntries bounds the header count separately.
+	streamCap := totalCap + int64(maxEntries)*archiveEntryStreamAllowance
+	tr := tar.NewReader(&streamCapReader{r: gz, remaining: streamCap})
 
 	var files []string
 	var symlinks []extractSymlink
 	var total int64
+	var entries int
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
+			if errors.Is(err, errArchiveStreamCap) {
+				return fail(&gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("archive decompresses past the %d byte stream cap (derived from archive.total_max_mb and archive.max_entries)", streamCap)})
+			}
 			return fail(&gitx.Error{Code: CodeInvalidArg, Message: "corrupt tar archive: " + err.Error()})
+		}
+		entries++
+		if entries > maxEntries {
+			return fail(&gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("archive has more than %d entries (archive.max_entries)", maxEntries)})
 		}
 		// Archive metadata entries carry no file content: git archive
 		// emits a pax_global_header ('g') recording the commit sha, and

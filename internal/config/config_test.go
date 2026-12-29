@@ -371,20 +371,32 @@ func TestWindowsPathJSONRoundTrip(t *testing.T) {
 }
 
 // TestArchiveConfigCaps checks the MB config fields resolve to byte caps
-// with defaults applied, and that negative values fail validation.
+// with defaults applied, the entry cap resolves with its default, and that
+// negative values fail validation.
 func TestArchiveConfigCaps(t *testing.T) {
 	var zero ArchiveConfig
 	if zero.UploadMaxBytes() != 128<<20 || zero.FileMaxBytes() != 64<<20 || zero.TotalMaxBytes() != 512<<20 {
 		t.Errorf("defaults = %d/%d/%d", zero.UploadMaxBytes(), zero.FileMaxBytes(), zero.TotalMaxBytes())
 	}
-	custom := ArchiveConfig{UploadMaxMB: 1, FileMaxMB: 2, TotalMaxMB: 3}
+	if zero.EntryCap() != DefaultArchiveMaxEntries {
+		t.Errorf("EntryCap default = %d, want %d", zero.EntryCap(), DefaultArchiveMaxEntries)
+	}
+	custom := ArchiveConfig{UploadMaxMB: 1, FileMaxMB: 2, TotalMaxMB: 3, MaxEntries: 7}
 	if custom.UploadMaxBytes() != 1<<20 || custom.FileMaxBytes() != 2<<20 || custom.TotalMaxBytes() != 3<<20 {
 		t.Errorf("custom = %d/%d/%d", custom.UploadMaxBytes(), custom.FileMaxBytes(), custom.TotalMaxBytes())
+	}
+	if custom.EntryCap() != 7 {
+		t.Errorf("custom EntryCap = %d, want 7", custom.EntryCap())
 	}
 	cfg := validConfig(t)
 	cfg.Archive.UploadMaxMB = -1
 	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "archive.upload_max_mb") {
 		t.Errorf("expected archive.upload_max_mb validation error, got %v", err)
+	}
+	cfg = validConfig(t)
+	cfg.Archive.MaxEntries = -1
+	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "archive.max_entries") {
+		t.Errorf("expected archive.max_entries validation error, got %v", err)
 	}
 }
 
@@ -392,13 +404,13 @@ func TestArchiveConfigCaps(t *testing.T) {
 // save + load.
 func TestLoadArchiveSection(t *testing.T) {
 	cfg := validConfig(t)
-	cfg.Archive = ArchiveConfig{UploadMaxMB: 256, FileMaxMB: 32, TotalMaxMB: 1024}
+	cfg.Archive = ArchiveConfig{UploadMaxMB: 256, FileMaxMB: 32, TotalMaxMB: 1024, MaxEntries: 5000}
 	path := writeConfigFile(t, cfg)
 	loaded, err := Load(path)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if loaded.Archive.UploadMaxMB != 256 || loaded.Archive.FileMaxMB != 32 || loaded.Archive.TotalMaxMB != 1024 {
+	if loaded.Archive.UploadMaxMB != 256 || loaded.Archive.FileMaxMB != 32 || loaded.Archive.TotalMaxMB != 1024 || loaded.Archive.MaxEntries != 5000 {
 		t.Errorf("archive = %+v", loaded.Archive)
 	}
 }

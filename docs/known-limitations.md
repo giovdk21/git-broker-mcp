@@ -106,6 +106,14 @@ noted where they exist.
   Consequence: bootstrapping a repo whose tree contains a `.gitmodules`
   (for example re-importing a `clone_repo` export of a submodule-using
   repo) is refused.
+- **Very large trees need a raised `archive.max_entries`.** Archive imports
+  refuse trees with more than `archive.max_entries` tar entries (default
+  100,000 — files, directories, symlinks and metadata headers alike), and
+  cap the total decompressed bytes read at a value derived from
+  `archive.total_max_mb` plus a per-entry allowance. Both bounds exist
+  because empty entries and metadata headers cost work without adding
+  content bytes. Repos beyond the defaults import fine once the operator
+  raises the knobs in the config file.
 - **Backup snapshots are broker-internal and retained boundedly** (ADR
   0018). Client tools refuse branch/ref names inside `refs/heads/backup/`
   and `list_branches` hides it; operators keep full access with plain git

@@ -210,11 +210,12 @@ type ForgeConfig struct {
 const DefaultForgeTimeout = 60 * time.Second
 
 // ArchiveConfig configures archive transfer caps. One set is shared by the
-// bootstrap archive UPLOAD and the clone archive DOWNLOAD. All
-// fields are in MB (operators think in MB, not bytes); zero or omitted means
-// the default applies. Caps bound disk usage, not memory: extraction and
-// transfer stream, but a small compressed archive can expand to many GB
-// (decompression bomb) from an untrusted client, filling a shared host disk.
+// bootstrap archive UPLOAD and the clone archive DOWNLOAD. Size fields are
+// in MB (operators think in MB, not bytes); MaxEntries is a plain count.
+// Zero or omitted means the default applies. Caps bound disk usage, not
+// memory: extraction and transfer stream, but a small compressed archive
+// can expand to many GB (decompression bomb) from an untrusted client,
+// filling a shared host disk.
 type ArchiveConfig struct {
 	// UploadMaxMB caps the compressed archive size — both for client
 	// uploads (bootstrap_import declares its size against this cap) and
@@ -225,6 +226,12 @@ type ArchiveConfig struct {
 	FileMaxMB int `json:"file_max_mb,omitempty"`
 	// TotalMaxMB caps the total expanded size of one extraction.
 	TotalMaxMB int `json:"total_max_mb,omitempty"`
+	// MaxEntries caps the number of tar entries one extraction accepts
+	// (files, directories, symlinks and metadata headers alike). The size
+	// caps do not see empty entries — they add zero content bytes — so
+	// the count is bounded separately: each entry still costs path
+	// checks, a file creation and bookkeeping.
+	MaxEntries int `json:"max_entries,omitempty"`
 }
 
 // Archive cap defaults when the config fields are omitted.
@@ -232,6 +239,7 @@ const (
 	DefaultArchiveUploadMaxMB = 128
 	DefaultArchiveFileMaxMB   = 64
 	DefaultArchiveTotalMaxMB  = 512
+	DefaultArchiveMaxEntries  = 100000
 )
 
 // UploadMaxBytes returns the compressed archive cap in bytes.
@@ -259,6 +267,15 @@ func (a ArchiveConfig) TotalMaxBytes() int64 {
 		mb = DefaultArchiveTotalMaxMB
 	}
 	return int64(mb) << 20
+}
+
+// EntryCap returns the archive entry-count cap.
+func (a ArchiveConfig) EntryCap() int {
+	n := a.MaxEntries
+	if n <= 0 {
+		n = DefaultArchiveMaxEntries
+	}
+	return n
 }
 
 // Timeout returns the configured forge CLI timeout or the default.
@@ -467,6 +484,7 @@ func Validate(cfg *Config) error {
 		"upload_max_mb": cfg.Archive.UploadMaxMB,
 		"file_max_mb":   cfg.Archive.FileMaxMB,
 		"total_max_mb":  cfg.Archive.TotalMaxMB,
+		"max_entries":   cfg.Archive.MaxEntries,
 	} {
 		if v < 0 {
 			add("archive.%s must be >= 0 (0 means the default applies)", name)

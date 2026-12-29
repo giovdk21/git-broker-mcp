@@ -61,6 +61,7 @@ Minimal example:
 | `archive.upload_max_mb` | `128` | Compressed archive size cap (MB), shared by `bootstrap_import` uploads and clone downloads |
 | `archive.file_max_mb` | `64` | Per-file expanded size cap (MB) on archive extraction |
 | `archive.total_max_mb` | `512` | Total expanded size cap (MB) on archive extraction |
+| `archive.max_entries` | `100000` | Maximum tar entries accepted on archive extraction (files, directories, symlinks and metadata headers alike) |
 
 Push `allow`/`deny` rules scope **direct pushes** (the `push` tool) only.
 Merge-tier PR lifecycle — `create_pr`/`create_mr`, `update_pr`, `approve_pr`,
@@ -78,8 +79,12 @@ broker does not bypass). See
 The `archive.*` caps bound disk usage, not memory — extraction and transfer
 stream — but a small compressed archive can expand to many GB (decompression
 bomb) from an untrusted client, so the caps are enforced from the tar header
-sizes before anything is written. One set is shared by the bootstrap archive
-upload and the clone archive download.
+sizes before anything is written. Extraction additionally refuses archives
+with more than `archive.max_entries` entries and caps the total decompressed
+bytes read (derived from the size caps plus a per-entry allowance), so entry
+floods and metadata-header floods cannot amplify a small upload into
+unbounded work. One set is shared by the bootstrap archive upload and the
+clone archive download.
 
 Repo identity, host, and forge are derived from each discovered clone's
 `origin` URL (`internal/repos/parse.go`): URL and scp-like SSH forms are

@@ -94,7 +94,7 @@ func TestExtractArchiveHappyPath(t *testing.T) {
 		{name: "link", typeflag: tar.TypeSymlink, linkname: "a.txt", mode: 0o777},
 	})
 	dest := filepath.Join(t.TempDir(), "out")
-	files, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20)
+	files, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20, 100000)
 	if err != nil {
 		t.Fatalf("extractArchive: %v", err)
 	}
@@ -136,7 +136,7 @@ func TestExtractArchiveRejectsBadPaths(t *testing.T) {
 	for _, name := range bad {
 		archive := buildTarGz(t, []tarEntry{{name: name, body: "x", mode: 0o644}})
 		dest := filepath.Join(t.TempDir(), "out")
-		if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err == nil {
+		if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20, 100000); err == nil {
 			t.Errorf("entry %q: expected rejection", name)
 		}
 		if _, err := os.Stat(dest); !os.IsNotExist(err) {
@@ -163,7 +163,7 @@ func TestExtractArchiveRejectsGitmodules(t *testing.T) {
 	for _, c := range cases {
 		archive := buildTarGz(t, []tarEntry{c.entry})
 		dest := filepath.Join(t.TempDir(), "out")
-		_, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20)
+		_, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20, 100000)
 		if err == nil {
 			t.Errorf("%s: expected rejection", c.label)
 			continue
@@ -183,7 +183,7 @@ func TestExtractArchiveRejectsBadTypes(t *testing.T) {
 	for _, tf := range []byte{tar.TypeLink, tar.TypeFifo, tar.TypeChar, tar.TypeBlock} {
 		archive := buildTarGz(t, []tarEntry{{name: "x", typeflag: tf, linkname: "a.txt", mode: 0o644}})
 		dest := filepath.Join(t.TempDir(), "out")
-		if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err == nil {
+		if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20, 100000); err == nil {
 			t.Errorf("typeflag %c: expected rejection", tf)
 		}
 	}
@@ -202,7 +202,7 @@ func TestExtractArchiveRejectsEscapingSymlinks(t *testing.T) {
 	for _, e := range cases {
 		archive := buildTarGz(t, []tarEntry{e})
 		dest := filepath.Join(t.TempDir(), "out")
-		if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err == nil {
+		if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20, 100000); err == nil {
 			t.Errorf("link %q -> %q: expected rejection", e.name, e.linkname)
 		}
 	}
@@ -215,7 +215,7 @@ func TestExtractArchiveRejectsEscapingSymlinks(t *testing.T) {
 		{name: "outside-but-in-root", body: "y", mode: 0o644},
 	})
 	dest := filepath.Join(t.TempDir(), "out")
-	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err != nil {
+	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20, 100000); err != nil {
 		t.Errorf("in-root symlinks rejected: %v", err)
 	}
 }
@@ -234,7 +234,7 @@ func TestExtractArchiveRejectsSymlinkParentChain(t *testing.T) {
 		{name: "l2/escaped.txt", body: "pwned", mode: 0o644},
 	})
 	dest := filepath.Join(t.TempDir(), "out")
-	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err == nil {
+	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20, 100000); err == nil {
 		t.Fatal("expected rejection of an entry beneath an earlier symlink")
 	}
 	// The escaped file must not exist two levels above dest. (On Windows
@@ -263,7 +263,7 @@ func TestExtractArchiveRejectsComposedSymlinkEscape(t *testing.T) {
 		{name: "d/e/l", typeflag: tar.TypeSymlink, linkname: "s/../../../escaped", mode: 0o777},
 	})
 	dest := filepath.Join(t.TempDir(), "out")
-	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err == nil {
+	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20, 100000); err == nil {
 		t.Fatal("expected rejection of a composed symlink escape")
 	}
 }
@@ -280,7 +280,7 @@ func TestExtractArchiveAllowsInRootSymlinkChains(t *testing.T) {
 		{name: "dangling", typeflag: tar.TypeSymlink, linkname: "nothere/file.txt", mode: 0o777},
 	})
 	dest := filepath.Join(t.TempDir(), "out")
-	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20); err != nil {
+	if _, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20, 100000); err != nil {
 		t.Errorf("in-root symlink chains rejected: %v", err)
 	}
 }
@@ -289,7 +289,7 @@ func TestExtractArchiveAllowsInRootSymlinkChains(t *testing.T) {
 // enforced from the tar header sizes before writing.
 func TestExtractArchiveCaps(t *testing.T) {
 	big := buildTarGz(t, []tarEntry{{name: "big.bin", body: strings.Repeat("x", 100), mode: 0o644}})
-	if _, err := extractArchive(writeArchive(t, big), filepath.Join(t.TempDir(), "out"), 50, 1<<20); err == nil {
+	if _, err := extractArchive(writeArchive(t, big), filepath.Join(t.TempDir(), "out"), 50, 1<<20, 100000); err == nil {
 		t.Error("per-file cap: expected too_large")
 	} else if gerr, ok := err.(*gitx.Error); !ok || gerr.Code != CodeTooLarge {
 		t.Errorf("per-file cap error = %v, want too_large", err)
@@ -298,7 +298,7 @@ func TestExtractArchiveCaps(t *testing.T) {
 		{name: "a", body: strings.Repeat("x", 60), mode: 0o644},
 		{name: "b", body: strings.Repeat("x", 60), mode: 0o644},
 	})
-	if _, err := extractArchive(writeArchive(t, many), filepath.Join(t.TempDir(), "out"), 1<<20, 100); err == nil {
+	if _, err := extractArchive(writeArchive(t, many), filepath.Join(t.TempDir(), "out"), 1<<20, 100, 100000); err == nil {
 		t.Error("total cap: expected too_large")
 	} else if gerr, ok := err.(*gitx.Error); !ok || gerr.Code != CodeTooLarge {
 		t.Errorf("total cap error = %v, want too_large", err)
@@ -308,10 +308,10 @@ func TestExtractArchiveCaps(t *testing.T) {
 // TestExtractArchiveEmptyAndCorrupt checks degenerate archives.
 func TestExtractArchiveEmptyAndCorrupt(t *testing.T) {
 	empty := buildTarGz(t, nil)
-	if _, err := extractArchive(writeArchive(t, empty), filepath.Join(t.TempDir(), "out"), 1<<20, 1<<20); err == nil {
+	if _, err := extractArchive(writeArchive(t, empty), filepath.Join(t.TempDir(), "out"), 1<<20, 1<<20, 100000); err == nil {
 		t.Error("empty archive: expected rejection")
 	}
-	if _, err := extractArchive(writeArchive(t, []byte("not gzip at all")), filepath.Join(t.TempDir(), "out"), 1<<20, 1<<20); err == nil {
+	if _, err := extractArchive(writeArchive(t, []byte("not gzip at all")), filepath.Join(t.TempDir(), "out"), 1<<20, 1<<20, 100000); err == nil {
 		t.Error("corrupt archive: expected rejection")
 	}
 }
