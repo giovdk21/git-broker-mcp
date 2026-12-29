@@ -29,7 +29,7 @@ const (
 // Repo is one discovered repository.
 type Repo struct {
 	ID     string // repo identity, e.g. "github.com/org/app" — host + "/" + slug
-	Slug   string // origin URL path, e.g. "org/app" — what forge commands render from
+	Slug   string // origin URL path, e.g. "org/app" — what forge commands render from; empty when the origin is unparseable
 	Path   string // absolute path on the host
 	Forge  Forge
 	Origin string // raw origin URL; empty if none or unparseable
@@ -191,8 +191,10 @@ func isRepo(path string) bool {
 // composed as host + "/" + slug from the origin URL when parseable, so the
 // same path on different hosts yields distinct identities; an origin whose
 // hostname is the reserved LocalPseudoHost is refused. Otherwise the ID falls
-// back to LocalPseudoHost + "/" + the relative path under the scan root and
-// the forge is none (git-only).
+// back to LocalPseudoHost + "/" + the relative path under the scan root (a
+// repo sitting directly at a root uses the root's base name), the forge is
+// none (git-only), and Slug stays empty — forge commands refuse to run
+// without an origin slug.
 func (s *Scanner) describe(path, root, rel string) (Repo, error) {
 	r := Repo{Path: path, Forge: ForgeNone}
 	origin, err := readOrigin(path)
@@ -216,6 +218,5 @@ func (s *Scanner) describe(path, root, rel string) (Repo, error) {
 		base = filepath.ToSlash(rel)
 	}
 	r.ID = LocalPseudoHost + "/" + base
-	r.Slug = base
 	return r, nil
 }

@@ -411,3 +411,24 @@ func TestAvailable(t *testing.T) {
 		t.Error("glab not on PATH: want unavailable")
 	}
 }
+
+// TestRunRefusesRepoWithoutOriginSlug pins the guard: a repo whose origin is
+// unparseable (Slug empty, e.g. a no-remote/<path> identity) is refused
+// before any CLI invocation, including the auth preflight.
+func TestRunRefusesRepoWithoutOriginSlug(t *testing.T) {
+	e := newTestExecutor(t)
+	repo := ghRepo(t)
+	repo.Slug = ""
+
+	_, err := e.Run(context.Background(), repo, CLIGH, "pr", "view", "5")
+	var gerr *gitx.Error
+	if !errors.As(err, &gerr) || gerr.Code != CodeError {
+		t.Fatalf("err = %v, want CodeError", err)
+	}
+	if !strings.Contains(gerr.Message, "no origin slug") {
+		t.Errorf("message = %q, want it to mention the missing origin slug", gerr.Message)
+	}
+	if calls := fakecli.ReadCalls(t, repo.Path); len(calls) != 0 {
+		t.Errorf("calls = %d, want 0 (refused before preflight)", len(calls))
+	}
+}

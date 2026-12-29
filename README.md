@@ -354,8 +354,9 @@ The config file is JSON. Minimal example:
 }
 ```
 
-Repo identity (`host/slug`, e.g. `github.com/org/app`; `no-remote/<path>` for
-repos without a parseable origin) and forge (github/gitlab/none) are derived
+Repo identity (`host/slug`, e.g. `github.com/org/app`; `no-remote/<path>` —
+the root folder's name for a repo sitting directly at a scan root — for repos
+without a parseable origin) and forge (github/gitlab/none) are derived
 from each clone's `origin` URL. The full field reference — every field with
 its default,
 including the optional `git.*` and `forge.*` tuning sections — lives in

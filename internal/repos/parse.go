@@ -19,7 +19,11 @@ var scpLike = regexp.MustCompile(`^(?:([^@/]+)@)?([^:/]+):(.+)$`)
 //
 // The slug is the full URL path minus leading/trailing slashes and a
 // trailing ".git" (so GitLab subgroups survive: group/sub/repo). The host is
-// the lowercased hostname (used by forge routing for GH_HOST / GITLAB_HOST).
+// the lowercased hostname with any trailing dot (FQDN form) trimmed (used by
+// forge routing for GH_HOST / GITLAB_HOST). Origins with non-canonical
+// percent-encoding (URL forms) or a literal % (scp-like forms, which do not
+// decode) are rejected with ok=false so the caller falls back to a local
+// identity rather than risking a collision with a decoded slug.
 // The repo ID is composed by the caller as host + "/" + slug, so repos with
 // the same path on different hosts never share an identity. Forge
 // classification: explicit overrides win, then host heuristics
@@ -36,9 +40,20 @@ func ParseOrigin(raw string, overrides map[string]Forge) (slug, host string, for
 		if err != nil {
 			return "", "", ForgeNone, false
 		}
+		// Non-canonical percent-encoding is rejected fail-closed: url.Parse
+		// decodes the path, so org%2Fapp would yield the same slug as the
+		// legitimate org/app origin and collide with its identity. RawPath is
+		// set exactly when the raw encoding differs from the canonical
+		// re-encoding of the decoded path.
+		if u.RawPath != "" {
+			return "", "", ForgeNone, false
+		}
 		switch u.Scheme {
 		case "http", "https", "ssh", "git":
-			host = strings.ToLower(u.Hostname())
+			// A trailing dot is the FQDN form of the same DNS host
+			// (github.com. == github.com); normalize so both compose the
+			// same identity.
+			host = strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
 			path = u.Path
 		default: // includes file://
 			return "", "", ForgeNone, false
@@ -46,8 +61,14 @@ func ParseOrigin(raw string, overrides map[string]Forge) (slug, host string, for
 	} else if isLocalPath(raw) {
 		return "", "", ForgeNone, false
 	} else if m := scpLike.FindStringSubmatch(raw); m != nil {
-		host = strings.ToLower(m[2])
+		host = strings.TrimSuffix(strings.ToLower(m[2]), ".")
 		path = m[3]
+		// scp-like paths are not percent-decoded, so a literal % would make
+		// the identity depend on which URL form wrote the origin (URL forms
+		// decode, this form would not). Reject fail-closed.
+		if strings.Contains(path, "%") {
+			return "", "", ForgeNone, false
+		}
 	} else {
 		return "", "", ForgeNone, false
 	}

@@ -52,6 +52,10 @@ func TestParseOrigin(t *testing.T) {
 		{"git@github.com:../app.git", nil, "", "", false},
 		{"https://github.com//app.git", nil, "", "", false},
 		{"https://github.com/org/.git", nil, "", "", false},
+		// Non-canonical percent-encoding rejected (decoded path would
+		// collide with the plain origin's slug; scp-like does not decode)
+		{"https://github.com/org%2Fapp.git", nil, "", "", false},
+		{"git@github.com:org%2Fapp.git", nil, "", "", false},
 	}
 	for _, tt := range tests {
 		slug, host, forge, ok := ParseOrigin(tt.raw, tt.overrides)
@@ -85,6 +89,9 @@ func TestParseOriginHost(t *testing.T) {
 		{"https://Git.Example.COM/org/app.git", "git.example.com"},
 		{"https://user:pass@gitlab.example.com/org/app.git", "gitlab.example.com"},
 		{"https://[::1]/org/app.git", "::1"},
+		// Trailing-dot FQDN forms normalize to the same host
+		{"https://github.com./org/app.git", "github.com"},
+		{"git@github.com.:org/app.git", "github.com"},
 	}
 	for _, tt := range tests {
 		_, host, _, ok := ParseOrigin(tt.raw, nil)
@@ -154,8 +161,8 @@ func TestScanDiscoversRepos(t *testing.T) {
 		slug   string
 	}{
 		"github.com/org1/app1": {ForgeGitHub, "git@github.com:org1/app1.git", "org1/app1"},
-		"no-remote/org1/app2":  {ForgeNone, "", "org1/app2"},
-		"no-remote/local/app3": {ForgeNone, "/srv/repos/app3", "local/app3"},
+		"no-remote/org1/app2":  {ForgeNone, "", ""},
+		"no-remote/local/app3": {ForgeNone, "/srv/repos/app3", ""},
 	}
 	if len(got) != len(want) {
 		t.Errorf("discovered %d repos, want %d: %v", len(got), len(want), keys(got))
@@ -448,5 +455,66 @@ func TestScanLocalFallbackRootRepo(t *testing.T) {
 	}
 	if repos[0].Host != "" || repos[0].Forge != ForgeNone {
 		t.Errorf("root repo host/forge = %q/%q, want empty/none", repos[0].Host, repos[0].Forge)
+	}
+}
+
+// TestScanTrailingDotHostDedup checks that the FQDN trailing-dot form of a
+// host composes the same identity as the plain form, so two clones of the
+// same repo (one per spelling) dedup instead of fragmenting into two IDs.
+func TestScanTrailingDotHostDedup(t *testing.T) {
+	root := t.TempDir()
+	writeRepoConfig(t, filepath.Join(root, "gh", "app"), "git@github.com:org/app.git")
+	writeRepoConfig(t, filepath.Join(root, "gh2", "app"), "https://github.com./org/app.git")
+
+	s, err := NewScanner([]string{root}, 3, nil, nil)
+	if err != nil {
+		t.Fatalf("NewScanner: %v", err)
+	}
+	if err := s.Rescan(); err != nil {
+		t.Fatalf("Rescan: %v", err)
+	}
+	repos := s.Repos()
+	if len(repos) != 1 {
+		t.Fatalf("discovered %d repos, want 1 (trailing-dot host must compose the same ID): %v", len(repos), repos)
+	}
+	if repos[0].ID != "github.com/org/app" {
+		t.Errorf("ID = %q, want github.com/org/app", repos[0].ID)
+	}
+	if repos[0].Path != filepath.Join(root, "gh", "app") {
+		t.Errorf("first root should win: path = %q", repos[0].Path)
+	}
+}
+
+// TestScanEncodedOriginFallsBack checks that a non-canonical percent-encoded
+// origin is not parsed as a remote identity: it falls back to the local
+// no-remote form instead of colliding with the legitimate clone's ID.
+func TestScanEncodedOriginFallsBack(t *testing.T) {
+	root := t.TempDir()
+	writeRepoConfig(t, filepath.Join(root, "ok", "app"), "git@github.com:org/app.git")
+	writeRepoConfig(t, filepath.Join(root, "enc", "app"), "https://github.com/org%2Fapp.git")
+
+	s, err := NewScanner([]string{root}, 3, nil, nil)
+	if err != nil {
+		t.Fatalf("NewScanner: %v", err)
+	}
+	if err := s.Rescan(); err != nil {
+		t.Fatalf("Rescan: %v", err)
+	}
+	got := map[string]Repo{}
+	for _, r := range s.Repos() {
+		got[r.ID] = r
+	}
+	if len(got) != 2 {
+		t.Fatalf("discovered %d repos, want 2 (encoded origin must not collide with the plain one): %v", len(got), keys(got))
+	}
+	if _, ok := got["github.com/org/app"]; !ok {
+		t.Errorf("plain repo missing: %v", keys(got))
+	}
+	enc, ok := got["no-remote/enc/app"]
+	if !ok {
+		t.Fatalf("encoded-origin repo did not fall back to no-remote/enc/app: %v", keys(got))
+	}
+	if enc.Forge != ForgeNone || enc.Slug != "" {
+		t.Errorf("encoded repo forge/slug = %q/%q, want none/empty", enc.Forge, enc.Slug)
 	}
 }

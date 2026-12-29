@@ -56,7 +56,9 @@ noted where they exist.
   signing key signing host-side commits (would need a superseding ADR).
 - **Repos without an origin remote are local-only.** A host clone with no
   `origin` is still discovered (the repo ID becomes
-  `no-remote/<relative path under the scan root>`) and fully usable for local
+  `no-remote/<relative path under the scan root>`, or
+  `no-remote/<root folder name>` for a repo sitting directly at a scan root)
+  and fully usable for local
   operations — the read
   tools, `apply_commits`, the branch tools, `verify`, and `pull` (which
   diffs two local host commits and never touches the network, so operator
@@ -67,6 +69,23 @@ noted where they exist.
   then `rewrite_unpushed_identity` remains usable: with no remote-tracking
   refs the entire current-branch history counts as unpushed (plan-first,
   backup ref, per-call cap) — the pre-first-push wrong-email fix.
+- **Repo ID slugs keep their case; only the host is lowercased.** On
+  case-insensitive forges (GitHub and GitLab, where `Org/Repo` and
+  `org/repo` are the same repo and cannot coexist), two origin URLs that
+  differ only in slug case yield two distinct IDs: the dedup will not merge
+  them and each casing needs its own grant. Use the origin URL exactly as
+  the forge provides it. Slugs are deliberately not lowercased: case-sensitive
+  hosts can host genuinely distinct repos that differ only by case, and
+  merging those into one ID would authorize the wrong repo.
+- **Some origin spellings do not yield a remote identity.** Origins with
+  non-canonical percent-encoding (e.g. `https://github.com/org%2Fapp.git`,
+  which decodes to the same path as `org/app`) are rejected by the parser and
+  the repo falls back to a `no-remote/<path>` ID with forge `none`, rather
+  than colliding with the plain origin's identity. scp-like SSH forms with
+  bracketed IPv6 literals (`git@[::1]:org/app.git`) are a pre-existing parser
+  limitation: the scp-like host pattern cannot match brackets, so the origin
+  misparses into a malformed ID — use the URL form instead
+  (`ssh://git@[::1]/org/app.git`), which parses correctly.
 - **Downstream sync (host → client) is patch-based.** The broker computes the
   diff between host-old and host-new trees and hands out a download URL; the
   client applies it locally and re-verifies via tree hash. Native git-object

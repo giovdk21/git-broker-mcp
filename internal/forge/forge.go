@@ -427,11 +427,13 @@ func (e *Executor) preflight(ctx context.Context, repo repos.Repo, cli CLI) erro
 // the clone's origin host-side; clients never supply forge coordinates.
 // The auth preflight runs first (cached per CLI+host).
 func (e *Executor) Run(ctx context.Context, repo repos.Repo, cli CLI, args ...string) (gitx.Result, error) {
+	if repo.Slug == "" {
+		// Refuse before the auth preflight: a repo without a parseable
+		// origin has no forge coordinates to spend credentials against.
+		return gitx.Result{}, &gitx.Error{Code: CodeError, Message: "repo has no origin slug; forge commands need a parseable origin"}
+	}
 	if err := e.preflight(ctx, repo, cli); err != nil {
 		return gitx.Result{}, err
-	}
-	if repo.Slug == "" {
-		return gitx.Result{}, &gitx.Error{Code: CodeError, Message: "repo has no origin slug; forge commands need a parseable origin"}
 	}
 	full := make([]string, 0, len(args)+2)
 	full = append(full, args...)

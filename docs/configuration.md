@@ -84,15 +84,18 @@ upload and the clone archive download.
 Repo identity, host, and forge are derived from each discovered clone's
 `origin` URL (`internal/repos/parse.go`): URL and scp-like SSH forms are
 parsed, local paths are not. The repo ID is composed as `host/slug` — the
-lowercased origin hostname plus the URL path (e.g. `github.com/org/app`,
-`gitlab.com/group/sub/repo`) — so the same path on different hosts yields
-distinct identities. Repos without a parseable origin fall back to
-`no-remote/<path under the scan root>` with forge `none`; the qualifier
-`no-remote` is reserved and an origin hosted at that hostname is refused at
-scan time. Duplicate repo IDs across scan roots are deduplicated (first root
-wins, warning logged), and the ACL is keyed by repo ID — so an ID is unique
-per broker. Clients should always use the ID exactly as `list_repos`
-advertises it.
+lowercased origin hostname (trailing-dot FQDN forms normalized) plus the URL
+path (e.g. `github.com/org/app`, `gitlab.com/group/sub/repo`) — so the same
+path on different hosts yields distinct identities. Repos without a
+parseable origin fall back to `no-remote/<path under the scan root>` (a repo
+sitting directly at a root uses the root folder's name) with forge `none`;
+the qualifier `no-remote` is reserved and an origin hosted at that hostname
+is refused at scan time. Origins with non-canonical percent-encoding are not
+parsed as remote identities either — they fall back the same way rather than
+risking a collision with a decoded slug. Duplicate repo IDs across scan roots
+are deduplicated (first root wins, warning logged), and the ACL is keyed by
+repo ID — so an ID is unique per broker. Clients should always use the ID
+exactly as `list_repos` advertises it.
 
 ## Manually provisioning SSH known_hosts
 
