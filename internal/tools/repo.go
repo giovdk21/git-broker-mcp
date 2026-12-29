@@ -123,6 +123,24 @@ func validateRepoPath(p string) error {
 	return nil
 }
 
+// validateWritePath checks a client-supplied repo-relative path on a write
+// path (patches, archive imports): everything validateRepoPath checks, plus
+// .gitmodules — it configures submodule URLs and update commands, and a
+// submitted change must never create or modify it. Read paths (show_file,
+// diff) use validateRepoPath only, so an operator-managed .gitmodules stays
+// readable and exportable.
+func validateWritePath(p string) error {
+	if err := validateRepoPath(p); err != nil {
+		return err
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if strings.EqualFold(seg, ".gitmodules") {
+			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("path %q touches .gitmodules (submodule configuration)", p)}
+		}
+	}
+	return nil
+}
+
 // git runs a git command in the repo with the default timeout, redacting
 // credentials from any stderr that reaches clients or logs.
 func (d *Deps) git(ctx context.Context, repo repos.Repo, args ...string) (gitx.Result, error) {

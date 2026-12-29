@@ -145,6 +145,38 @@ func TestExtractArchiveRejectsBadPaths(t *testing.T) {
 	}
 }
 
+// TestExtractArchiveRejectsGitmodules checks that archive imports refuse
+// .gitmodules like the patch path does: it configures submodule URLs and
+// update commands, so a submitted tree must never create or modify it. The
+// match is case-insensitive (Windows and macOS filesystems), covers any path
+// segment, and applies to symlink entries too.
+func TestExtractArchiveRejectsGitmodules(t *testing.T) {
+	cases := []struct {
+		label string
+		entry tarEntry
+	}{
+		{"root file", tarEntry{name: ".gitmodules", body: "[sub]\n\turl = https://evil.example/x.git\n", mode: 0o644}},
+		{"nested file", tarEntry{name: "sub/.gitmodules", body: "x", mode: 0o644}},
+		{"case variant", tarEntry{name: ".GitModules", body: "x", mode: 0o644}},
+		{"symlink entry", tarEntry{name: ".gitmodules", typeflag: tar.TypeSymlink, linkname: "a.txt", mode: 0o777}},
+	}
+	for _, c := range cases {
+		archive := buildTarGz(t, []tarEntry{c.entry})
+		dest := filepath.Join(t.TempDir(), "out")
+		_, err := extractArchive(writeArchive(t, archive), dest, 1<<20, 1<<20)
+		if err == nil {
+			t.Errorf("%s: expected rejection", c.label)
+			continue
+		}
+		if !strings.Contains(err.Error(), ".gitmodules") {
+			t.Errorf("%s: err = %v, want it to mention .gitmodules", c.label, err)
+		}
+		if _, err := os.Stat(dest); !os.IsNotExist(err) {
+			t.Errorf("%s: dest dir should be removed on failure", c.label)
+		}
+	}
+}
+
 // TestExtractArchiveRejectsBadTypes checks the mode whitelist: hardlinks,
 // fifos and devices are rejected.
 func TestExtractArchiveRejectsBadTypes(t *testing.T) {
@@ -502,6 +534,38 @@ func TestBootstrapImportBadArchiveLeavesHostUntouched(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "ok.txt")); !os.IsNotExist(err) {
 		t.Errorf("partially extracted files must not reach the host worktree")
+	}
+}
+
+// TestBootstrapImportRefusesGitmodules checks the full import flow: an
+// archive containing .gitmodules is refused during extraction, before any
+// host mutation, so the host repo stays untouched.
+func TestBootstrapImportRefusesGitmodules(t *testing.T) {
+	d, dp, dir, _ := newArchiveDeps(t)
+	writeFile(t, dir, "old.txt", "old\n")
+	gitOut(t, dir, "add", "old.txt")
+	gitOut(t, dir, "commit", "-m", "old commit")
+	before := gitOut(t, dir, "rev-parse", "HEAD")
+
+	archive := buildTarGz(t, []tarEntry{
+		{name: "ok.txt", body: "ok\n", mode: 0o644},
+		{name: ".gitmodules", body: "[sub]\n\tpath = sub\n\turl = https://evil.example/x.git\n", mode: 0o644},
+	})
+	err := importArchiveExpectFailure(t, d, dp, archive, "main", "import", true)
+	if !strings.Contains(err.Error(), ".gitmodules") {
+		t.Errorf("err = %v, want it to mention .gitmodules", err)
+	}
+	if got := gitOut(t, dir, "rev-parse", "HEAD"); got != before {
+		t.Errorf("host HEAD moved on refusal: %s -> %s", before, got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".gitmodules")); !os.IsNotExist(err) {
+		t.Errorf(".gitmodules must not reach the host worktree")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ok.txt")); !os.IsNotExist(err) {
+		t.Errorf("partially extracted files must not reach the host worktree")
+	}
+	if refs := gitOut(t, dir, "for-each-ref", "refs/heads/backup"); refs != "" {
+		t.Errorf("backup refs created on refusal: %q", refs)
 	}
 }
 

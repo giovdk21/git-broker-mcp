@@ -76,6 +76,16 @@ noted where they exist.
 - **Bootstrap into a non-empty repo is refused** without an explicit
   override; the override snapshots existing refs to
   `refs/heads/backup/pre-bootstrap-<timestamp>` first.
+- **`.gitmodules` is read-only through the broker.** Write paths (patches
+  and archive imports) refuse any path with a `.gitmodules` segment,
+  case-insensitive — the file configures submodule URLs and update commands,
+  which a submitted change must never create or modify (submodule gitlinks
+  are refused too, so submodules are unsupported by design). Operators
+  manage submodules directly on the host with plain git; `show_file`,
+  `diff` and `clone_repo` still read and export an existing `.gitmodules`.
+  Consequence: bootstrapping a repo whose tree contains a `.gitmodules`
+  (for example re-importing a `clone_repo` export of a submodule-using
+  repo) is refused.
 - **Backup snapshots are broker-internal and retained boundedly** (ADR
   0018). Client tools refuse branch/ref names inside `refs/heads/backup/`
   and `list_branches` hides it; operators keep full access with plain git

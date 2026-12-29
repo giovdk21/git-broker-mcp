@@ -509,6 +509,29 @@ func TestShowFileTool(t *testing.T) {
 	wantCode(t, err, CodeInvalidArg)
 }
 
+// TestShowFileReadsGitmodules checks that read paths still serve an
+// operator-managed .gitmodules: only write paths refuse it.
+func TestShowFileReadsGitmodules(t *testing.T) {
+	integrationTest(t)
+	root := t.TempDir()
+	dir := filepath.Join(root, "org", "app")
+	initRepo(t, dir, "git@github.com:org/app.git")
+	content := "[sub \"sub\"]\n\tpath = sub\n\turl = https://example.com/sub.git\n"
+	writeFile(t, dir, ".gitmodules", content)
+	commitAll(t, dir, "add gitmodules")
+	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
+	env := newDPEnv(t, d.Audit, "reader")
+	d.DataPlane = env.store
+
+	out, err := callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: ".gitmodules"})
+	if err != nil {
+		t.Fatalf("show_file .gitmodules: %v", err)
+	}
+	if out.Size != int64(len(content)) || out.Binary {
+		t.Errorf("metadata = %+v, want size %d, text", out, len(content))
+	}
+}
+
 func TestListBranchesTool(t *testing.T) {
 	integrationTest(t)
 	root := t.TempDir()
@@ -805,7 +828,10 @@ func TestValidateRef(t *testing.T) {
 }
 
 func TestValidateRepoPath(t *testing.T) {
-	valid := []string{"file.txt", "sub/dir/file.txt", "a.b/c-d_e"}
+	// .gitmodules stays valid here: read paths (show_file, diff) use
+	// validateRepoPath only, so an operator-managed .gitmodules remains
+	// readable. Write paths use validateWritePath, which refuses it.
+	valid := []string{"file.txt", "sub/dir/file.txt", "a.b/c-d_e", ".gitmodules", "sub/.gitmodules"}
 	for _, p := range valid {
 		if err := validateRepoPath(p); err != nil {
 			t.Errorf("validateRepoPath(%q) = %v, want nil", p, err)
@@ -815,6 +841,24 @@ func TestValidateRepoPath(t *testing.T) {
 	for _, p := range invalid {
 		if err := validateRepoPath(p); err == nil {
 			t.Errorf("validateRepoPath(%q) = nil, want error", p)
+		}
+	}
+}
+
+// TestValidateWritePath checks the write-path variant: everything
+// validateRepoPath rejects, plus .gitmodules in any segment,
+// case-insensitive. Names that merely contain the word stay valid.
+func TestValidateWritePath(t *testing.T) {
+	valid := []string{"file.txt", "sub/dir/file.txt", "a.b/c-d_e", "gitmodules.txt", "sub/gitmodules", "x.gitmodules.y"}
+	for _, p := range valid {
+		if err := validateWritePath(p); err != nil {
+			t.Errorf("validateWritePath(%q) = %v, want nil", p, err)
+		}
+	}
+	invalid := []string{"", "../x", ".git/config", ".gitmodules", "sub/.gitmodules", ".GitModules", "x/.GITMODULES/y"}
+	for _, p := range invalid {
+		if err := validateWritePath(p); err == nil {
+			t.Errorf("validateWritePath(%q) = nil, want error", p)
 		}
 	}
 }

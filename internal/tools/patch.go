@@ -350,17 +350,7 @@ header:
 		if p == "" {
 			return nil
 		}
-		if err := validateRepoPath(p); err != nil {
-			return err
-		}
-		// .gitmodules configures submodule URLs and update commands; a
-		// submitted patch must never modify it.
-		for _, seg := range strings.Split(p, "/") {
-			if strings.EqualFold(seg, ".gitmodules") {
-				return fmt.Errorf("path %q touches .gitmodules (submodule configuration)", p)
-			}
-		}
-		return nil
+		return validateWritePath(p)
 	}
 	for _, p := range []string{dgOld, dgNew} {
 		if err := validatePath(p); err != nil {

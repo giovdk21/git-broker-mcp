@@ -393,8 +393,9 @@ func pathAncestors(p string) []string {
 
 // extractArchive streams the tar.gz at archivePath into destDir (created by
 // the caller), validating every entry against the same hardening rules the
-// patch path enforces: repo-relative paths (validateRepoPath: no traversal,
-// no .git internals, no backslashes or colons), the mode whitelist
+// patch path enforces: repo-relative paths (validateWritePath: no traversal,
+// no .git internals, no .gitmodules, no backslashes or colons), the mode
+// whitelist
 // (100644/100755/120000 — gitlinks, devices, fifos and hardlinks are
 // rejected), and symlink targets that stay inside the tree
 // (validateSymlinkTarget). Size caps are enforced from the tar header
@@ -448,7 +449,7 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64) ([]str
 		if name == "" {
 			continue // the "./" directory entry itself
 		}
-		if err := validateRepoPath(name); err != nil {
+		if err := validateWritePath(name); err != nil {
 			return fail(err)
 		}
 		// No entry may be created beneath a symlink an earlier entry
