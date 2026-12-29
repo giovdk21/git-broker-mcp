@@ -39,7 +39,9 @@ enforcement, and the audit trail stay on the host.
 - Keep patches, diffs, and file contents out of the model's context: bulk data
   moves over single-use, short-lived capability URLs that the client harness
   fetches, so tool calls carry metadata only.
-- Record every agent Git operation in an append-only audit log on the host.
+- Record every agent Git operation in an append-only audit log on the host
+  (`serve` refuses to start without a writable log; a mid-run write failure
+  goes to stderr without interrupting the operation).
 
 > **Token secrets are scoped to one token each.** The broker authenticates
 > each secret as exactly one token, so a leaked secret grants only that token's
@@ -390,7 +392,9 @@ it. See [docs/configuration.md](docs/configuration.md) for the tuning fields.
 
 ## Audit log
 
-Append-only JSONL, one event per line, mode `0600`. Every tool call records:
+Append-only JSONL, one event per line, mode `0600`. `serve` refuses to start
+if the log cannot be opened; a write failure mid-run is reported on stderr
+and does not interrupt the operation. Every tool call records:
 `ts` (UTC), `token` (the token ID), `repo`, `tool`, `status`
 (`ok`/`error`/`denied`), `author` (host identity), `params` (operation-
 specific, e.g. branch, base_sha), and `error` on failure. Data-plane events
