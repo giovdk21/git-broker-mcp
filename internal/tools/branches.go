@@ -53,6 +53,9 @@ func listBranches(d *Deps, tokenID string) mcp.ToolHandlerFor[ListBranchesInput,
 			if len(fields) < 4 || fields[0] == "" {
 				continue
 			}
+			if isBackupRefName(fields[0]) {
+				continue // broker-internal snapshots are not client branches
+			}
 			bi := BranchInfo{Name: fields[1], SHA: fields[2], Upstream: fields[3]}
 			if strings.HasPrefix(fields[0], "refs/remotes/") {
 				out.Remote = append(out.Remote, bi)

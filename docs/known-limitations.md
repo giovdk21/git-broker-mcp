@@ -76,6 +76,15 @@ noted where they exist.
 - **Bootstrap into a non-empty repo is refused** without an explicit
   override; the override snapshots existing refs to
   `refs/heads/backup/pre-bootstrap-<timestamp>` first.
+- **Backup snapshots are broker-internal and retained boundedly** (ADR
+  0018). Client tools refuse branch/ref names inside `refs/heads/backup/`
+  and `list_branches` hides it; operators keep full access with plain git
+  on the host. Retention: the newest 10 snapshot events are kept forever;
+  events beyond those are pruned once older than 15 days, when a new
+  snapshot is created (a dormant repo is never pruned). To clean up
+  manually on the host: list with
+  `git for-each-ref --format='%(refname)' refs/heads/backup`, then
+  `git update-ref -d <refname>` per ref.
 - **Binary files are size-capped, and Git LFS is not supported.**
   `apply_commits` caps each binary section's *result* size at 100 MiB per
   file and 1 GiB per call (100 MiB matches GitHub's hard block on pushes).

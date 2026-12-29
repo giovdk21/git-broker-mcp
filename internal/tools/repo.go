@@ -52,6 +52,23 @@ func (d *Deps) findRepo(id string) (repos.Repo, error) {
 // ranges, and reflog syntax.
 var refPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._\-/]*([~^][0-9]+)?$`)
 
+// backupNamespace is the short name of the ref namespace the broker uses
+// for its own pre-operation snapshots (refs/heads/backup/...). It is
+// reserved: client-supplied branch and ref names may not enter it, so
+// snapshots cannot be listed, read, switched to, rewritten, deleted, or
+// pushed through the tools.
+const backupNamespace = "backup"
+
+// isBackupRefName reports whether a client-supplied name falls inside the
+// reserved backup namespace, accepting both the short form ("backup/x")
+// and the full refname form ("refs/heads/backup/x"). The match is
+// case-insensitive: on case-insensitive filesystems (Windows, macOS) a
+// differently-cased name could collide with the broker's snapshot refs.
+func isBackupRefName(name string) bool {
+	n := strings.TrimPrefix(strings.ToLower(name), "refs/heads/")
+	return n == backupNamespace || strings.HasPrefix(n, backupNamespace+"/")
+}
+
 // validateRef checks a client-supplied ref against the allowlist. Args are
 // passed to git directly (no shell), but a ref starting with "-" would still
 // be parsed as a git option, so the pattern is the guard.
@@ -64,6 +81,9 @@ func validateRef(ref string) error {
 	}
 	if strings.Contains(ref, "..") {
 		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid ref %q: ranges (a..b) are not accepted", ref)}
+	}
+	if isBackupRefName(ref) {
+		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid ref %q: the %q namespace is reserved for broker-internal snapshots", ref, backupNamespace)}
 	}
 	if !refPattern.MatchString(ref) {
 		return &gitx.Error{
@@ -263,6 +283,9 @@ func (d *Deps) checkBranchName(ctx context.Context, repo repos.Repo, name string
 	}
 	if hexSHAPattern.MatchString(name) {
 		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid branch name %q: looks like a commit sha", name)}
+	}
+	if isBackupRefName(name) {
+		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid branch name %q: the %q namespace is reserved for broker-internal snapshots", name, backupNamespace)}
 	}
 	if _, err := d.git(ctx, repo, "check-ref-format", "--branch", name); err != nil {
 		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid branch name %q", name)}

@@ -220,7 +220,7 @@ func (d *Deps) runArchiveBootstrap(ctx context.Context, repo repos.Repo, tokenID
 	}()
 
 	if hadCommits {
-		backupRef, n, err := d.backupRefs(ctx, repo)
+		backupRef, n, err := d.backupRefs(ctx, repo, tokenID)
 		if err != nil {
 			return out, err
 		}

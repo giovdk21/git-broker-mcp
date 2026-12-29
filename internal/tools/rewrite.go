@@ -89,6 +89,9 @@ func rewriteUnpushedIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[Rew
 			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "HEAD is detached: check out a branch before rewriting its unpushed commits"}
 		}
 		branch := strings.TrimSpace(branchRes.Stdout)
+		if isBackupRefName(branch) {
+			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "HEAD is on a broker-internal snapshot branch; check out a regular branch before rewriting unpushed commits"}
+		}
 		out.Branch = branch
 
 		oldTipRes, err := d.git(ctx, repo, "rev-parse", "--verify", "HEAD")
@@ -181,6 +184,9 @@ func rewriteUnpushedIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[Rew
 			return nil, out, err
 		}
 		out.BackupRef = backupRef
+		if err := d.pruneBackupRefs(ctx, repo); err != nil {
+			d.Audit.Log(audit.Event{Token: tokenID, Repo: repo.ID, Tool: "backup_prune", Status: "error", Error: err.Error()})
+		}
 		if _, err := d.git(ctx, repo, "update-ref", "refs/heads/"+branch, newTip, oldTip); err != nil {
 			return nil, out, err
 		}

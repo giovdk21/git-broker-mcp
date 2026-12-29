@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -425,7 +426,7 @@ func (d *Deps) runBootstrap(ctx context.Context, repo repos.Repo, tokenID, branc
 	}()
 
 	if hadCommits {
-		backupRef, n, err := d.backupRefs(ctx, repo)
+		backupRef, n, err := d.backupRefs(ctx, repo, tokenID)
 		if err != nil {
 			return out, err
 		}
@@ -761,8 +762,11 @@ func (d *Deps) currentSymref(ctx context.Context, repo repos.Repo) string {
 // refs/heads/backup/pre-bootstrap-<timestamp>/... (real named refs, never a
 // detached HEAD, which would be garbage-collectable). The timestamp uses
 // dashes instead of colons because colons are illegal in ref names.
-// Returns the backup prefix and the number of refs snapshotted.
-func (d *Deps) backupRefs(ctx context.Context, repo repos.Repo) (string, int, error) {
+// Returns the backup prefix and the number of refs snapshotted. After a
+// successful snapshot the retention policy prunes old snapshot events (see
+// planBackupPrune); prune failures are audit-logged and do not fail the
+// snapshot. tokenID attributes the prune audit event.
+func (d *Deps) backupRefs(ctx context.Context, repo repos.Repo, tokenID string) (string, int, error) {
 	ts := strings.ReplaceAll(time.Now().UTC().Format(time.RFC3339Nano), ":", "-")
 	prefix := "refs/heads/backup/pre-bootstrap-" + ts
 	res, err := d.git(ctx, repo, "for-each-ref", "--format=%(refname)%00%(objectname)%00", "refs/heads", "refs/tags")
@@ -798,7 +802,139 @@ func (d *Deps) backupRefs(ctx context.Context, repo repos.Repo) (string, int, er
 	if _, err := d.gitStdin(ctx, repo, []byte(stdin.String()), d.disarmArgs("update-ref", "--stdin")...); err != nil {
 		return "", 0, err
 	}
+	if err := d.pruneBackupRefs(ctx, repo); err != nil {
+		d.Audit.Log(audit.Event{Token: tokenID, Repo: repo.ID, Tool: "backup_prune", Status: "error", Error: err.Error()})
+	}
 	return prefix, n, nil
+}
+
+// Backup snapshot retention. Snapshots accumulate under refs/heads/backup/
+// as timestamped events: pre-bootstrap-<ts> (one ref per snapshotted
+// branch/tag, all sharing the event prefix) and pre-identity-rewrite-<ts>
+// (a single ref). The newest maxBackupEvents events are kept forever;
+// beyond those, every ref of an event older than maxBackupEventAge is
+// pruned. Pruning runs opportunistically after each new snapshot is
+// created (callers hold the repo lock) and removes all eligible events at
+// once. Refs that do not parse as broker-created events are never pruned,
+// and a truncated ref listing prunes nothing (fail closed).
+var (
+	maxBackupEvents   = 10
+	maxBackupEventAge = 15 * 24 * time.Hour
+)
+
+// backupEventTimestampRe parses the timestamp embedded in a snapshot event
+// name: RFC3339Nano with colons replaced by dashes (colons are illegal in
+// ref names), e.g. 2026-12-29T08-49-00.123456789Z.
+var backupEventTimestampRe = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})(\.\d+)?Z$`)
+
+// parseBackupEvent extracts the event key and creation time from a refname
+// under refs/heads/backup/. ok is false for anything that is not a
+// broker-created snapshot event (operator-made refs, foreign formats) —
+// those are never pruned.
+func parseBackupEvent(refname string) (key string, ts time.Time, ok bool) {
+	rest, found := strings.CutPrefix(refname, "refs/heads/backup/")
+	if !found {
+		return "", time.Time{}, false
+	}
+	key = rest
+	if i := strings.IndexByte(rest, '/'); i >= 0 {
+		key = rest[:i]
+	}
+	var tsStr string
+	switch {
+	case strings.HasPrefix(key, "pre-bootstrap-"):
+		tsStr = strings.TrimPrefix(key, "pre-bootstrap-")
+	case strings.HasPrefix(key, "pre-identity-rewrite-"):
+		tsStr = strings.TrimPrefix(key, "pre-identity-rewrite-")
+	default:
+		return "", time.Time{}, false
+	}
+	m := backupEventTimestampRe.FindStringSubmatch(tsStr)
+	if m == nil {
+		return "", time.Time{}, false
+	}
+	rfc := m[1] + "T" + m[2] + ":" + m[3] + ":" + m[4] + m[5] + "Z"
+	ts, err := time.Parse(time.RFC3339Nano, rfc)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	return key, ts, true
+}
+
+// planBackupPrune decides which backup refs to delete, given the refnames
+// currently under refs/heads/backup/. The newest maxBackupEvents events
+// are always kept; beyond those, every ref of an event older than
+// maxBackupEventAge (relative to now) is deleted. Unparseable refs are
+// never deleted, and a truncated listing deletes nothing.
+func planBackupPrune(refs []string, truncated bool, now time.Time) []string {
+	if truncated {
+		return nil
+	}
+	type event struct {
+		key  string
+		ts   time.Time
+		refs []string
+	}
+	byKey := map[string]*event{}
+	var order []string
+	for _, r := range refs {
+		key, ts, ok := parseBackupEvent(r)
+		if !ok {
+			continue // never prune what we cannot attribute
+		}
+		ev, seen := byKey[key]
+		if !seen {
+			ev = &event{key: key, ts: ts}
+			byKey[key] = ev
+			order = append(order, key)
+		}
+		ev.refs = append(ev.refs, r)
+	}
+	// Newest first; equal timestamps broken by key for determinism.
+	sort.Slice(order, func(i, j int) bool {
+		a, b := byKey[order[i]], byKey[order[j]]
+		if a.ts.Equal(b.ts) {
+			return a.key < b.key
+		}
+		return a.ts.After(b.ts)
+	})
+	var del []string
+	for i, key := range order {
+		if i < maxBackupEvents {
+			continue // protected floor: the newest events are never pruned
+		}
+		if ev := byKey[key]; now.Sub(ev.ts) > maxBackupEventAge {
+			del = append(del, ev.refs...)
+		}
+	}
+	sort.Strings(del)
+	return del
+}
+
+// pruneBackupRefs applies the retention policy to the snapshot namespace.
+// Callers hold the repo lock. Failures are returned so callers can log them
+// loudly without failing the operation that triggered the prune.
+func (d *Deps) pruneBackupRefs(ctx context.Context, repo repos.Repo) error {
+	res, err := d.git(ctx, repo, "for-each-ref", "--format=%(refname)", "refs/heads/backup")
+	if err != nil {
+		return err
+	}
+	var refs []string
+	for _, line := range strings.Split(res.Stdout, "\n") {
+		if line = trimLine(line); line != "" {
+			refs = append(refs, line)
+		}
+	}
+	del := planBackupPrune(refs, res.Truncated, time.Now().UTC())
+	if len(del) == 0 {
+		return nil
+	}
+	var stdin strings.Builder
+	for _, r := range del {
+		fmt.Fprintf(&stdin, "delete %s\n", r)
+	}
+	_, err = d.gitStdin(ctx, repo, []byte(stdin.String()), d.disarmArgs("update-ref", "--stdin")...)
+	return err
 }
 
 // rollbackApply restores the pre-apply state after a failed replay on the
