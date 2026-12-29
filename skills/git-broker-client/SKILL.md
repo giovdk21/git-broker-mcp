@@ -34,9 +34,11 @@ model decides *that* content is needed; the harness fetches it.
 
 Read `.git-broker-mcp.local.json` at the project root (if present):
 
-- `{"version": 1, "enabled": true, "repo": "org/app"}` — this project is
-  linked to broker repo `org/app`. Use the broker tools (section 3) with
-  `repo: "org/app"`.
+- `{"version": 1, "enabled": true, "repo": "github.com/org/app"}` — this
+  project is linked to broker repo `github.com/org/app`. Use the broker tools
+  (section 3) with `repo: "github.com/org/app"` — always the ID exactly as
+  `list_repos` advertises it (`host/slug`, or `no-remote/<path>` for repos
+  without a parseable origin).
 - `{"version": 1, "enabled": false}` — the user opted out of the broker for
   this project. Use plain local git and do not ask again.
 - File absent — go to section 2 (one-time consent).
@@ -53,11 +55,14 @@ configuration is modified.
 
 1. Call `list_repos` on the broker to see the repos this token can access
    (id, forge, tier, default_branch, has_origin).
-2. Optionally suggest a match: run `git remote get-url origin` and parse it
-   the way the broker does — strip the scheme/host and a trailing `.git`
-   (both `git@github.com:org/app.git` and `https://github.com/org/app.git`
-   yield `org/app`). If it matches a `list_repos` entry, offer it as the
-   default choice. No origin or no match → just present the list.
+2. Optionally suggest a match: run `git remote get-url origin` and compare
+   it with the `list_repos` entries — the broker derives each repo ID as
+   `host/slug` from the origin URL (e.g. `git@github.com:org/app.git` yields
+   `github.com/org/app`; repos without a parseable origin are
+   `no-remote/<path>`). If the origin clearly corresponds to a `list_repos`
+   entry, offer it as the default choice — but always confirm the exact ID
+   against the list rather than constructing it yourself. No origin or no
+   match → just present the list.
 3. Ask the user **once**: "Enable git-broker-mcp for this project?" with the
    available repos.
    - **Yes** → call `link_repo` with the chosen repo id. It returns `file`,

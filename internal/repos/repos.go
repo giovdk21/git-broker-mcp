@@ -1,7 +1,7 @@
 // Package repos discovers git repositories under configured scan roots and
-// derives each repo's identity (org/app) and forge from the clone's origin
-// URL. The broker never clones: the operator places clones on disk and the
-// scanner exposes them per token + ACL.
+// derives each repo's identity (host/slug, e.g. github.com/org/app) and forge
+// from the clone's origin URL. The broker never clones: the operator places
+// clones on disk and the scanner exposes them per token + ACL.
 package repos
 
 import (
@@ -28,11 +28,24 @@ const (
 
 // Repo is one discovered repository.
 type Repo struct {
-	ID     string // repo identity, e.g. "org/app"
+	ID     string // repo identity, e.g. "github.com/org/app" — host + "/" + slug
+	Slug   string // origin URL path, e.g. "org/app" — what forge commands render from
 	Path   string // absolute path on the host
 	Forge  Forge
 	Origin string // raw origin URL; empty if none or unparseable
 	Host   string // lowercased origin hostname; empty when the origin is unparseable
+}
+
+// LocalPseudoHost is the reserved identity qualifier for repos without a
+// parseable origin remote: their IDs take the form no-remote/<path>. It is
+// reserved — an origin whose hostname equals it is refused at scan time
+// (isReservedHost), so a real host can never collide with a local repo's ID.
+const LocalPseudoHost = "no-remote"
+
+// isReservedHost reports whether host collides with LocalPseudoHost,
+// case-insensitively and ignoring a trailing dot (FQDN form).
+func isReservedHost(host string) bool {
+	return strings.EqualFold(strings.TrimSuffix(host, "."), LocalPseudoHost)
 }
 
 // Scanner walks the configured scan roots and caches the discovery result.
@@ -142,7 +155,11 @@ func (s *Scanner) walkRoot(root string, out *[]Repo, seen map[string]string) err
 		if !isRepo(path) {
 			return nil
 		}
-		repo := s.describe(path, root, rel)
+		repo, err := s.describe(path, root, rel)
+		if err != nil {
+			slog.Error("scan: skipping repo", "path", path, "error", err)
+			return filepath.SkipDir
+		}
 		if first, dup := seen[repo.ID]; dup {
 			slog.Warn("scan: duplicate repo ID, keeping first root",
 				"id", repo.ID, "kept", first, "ignored", path)
@@ -170,25 +187,35 @@ func isRepo(path string) bool {
 	return err == nil
 }
 
-// describe builds the Repo for a discovered directory. The repo ID and forge
-// come from the origin URL when parseable; otherwise the ID falls back to the
-// relative path under the scan root and the forge is none (git-only).
-func (s *Scanner) describe(path, root, rel string) Repo {
+// describe builds the Repo for a discovered directory. The repo ID is
+// composed as host + "/" + slug from the origin URL when parseable, so the
+// same path on different hosts yields distinct identities; an origin whose
+// hostname is the reserved LocalPseudoHost is refused. Otherwise the ID falls
+// back to LocalPseudoHost + "/" + the relative path under the scan root and
+// the forge is none (git-only).
+func (s *Scanner) describe(path, root, rel string) (Repo, error) {
 	r := Repo{Path: path, Forge: ForgeNone}
 	origin, err := readOrigin(path)
 	if err == nil && origin != "" {
 		r.Origin = origin
-		if id, host, forge, ok := ParseOrigin(origin, s.overrides); ok {
-			r.ID = id
+		if slug, host, forge, ok := ParseOrigin(origin, s.overrides); ok {
+			if isReservedHost(host) {
+				return Repo{}, fmt.Errorf("origin host %q is reserved for repos without a remote; use a different hostname or exclude this path from the scan", host)
+			}
+			r.ID = host + "/" + slug
+			r.Slug = slug
 			r.Host = host
 			r.Forge = forge
-			return r
+			return r, nil
 		}
 	}
+	var base string
 	if rel == "." {
-		r.ID = filepath.Base(root)
+		base = filepath.Base(root)
 	} else {
-		r.ID = filepath.ToSlash(rel)
+		base = filepath.ToSlash(rel)
 	}
-	return r
+	r.ID = LocalPseudoHost + "/" + base
+	r.Slug = base
+	return r, nil
 }

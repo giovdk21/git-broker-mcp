@@ -18,7 +18,7 @@ Full loop against a running broker:
 
 Usage:
   python reference-harness.py --url http://127.0.0.1:8765 \
-      --secret <writer-token-secret> --repo org/app --workdir /path/to/clone \
+      --secret <writer-token-secret> --repo github.com/org/app --workdir /path/to/clone \
       [--branch main] [--base <sha-or-ref>]
 
 With --base, replays the existing commits <base>..HEAD; without it, creates
@@ -193,7 +193,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--url", required=True, help="broker base URL, e.g. http://127.0.0.1:8765")
     ap.add_argument("--secret", required=True, help="broker token secret (bearer)")
-    ap.add_argument("--repo", required=True, help="broker repo ID, e.g. org/app")
+    ap.add_argument("--repo", required=True, help="broker repo ID, e.g. github.com/org/app (use the ID from list_repos verbatim)")
     ap.add_argument("--workdir", required=True, help="path to the client clone")
     ap.add_argument("--branch", default="main")
     ap.add_argument("--base", help="replay the existing commits <base>..HEAD instead of creating a demo commit")

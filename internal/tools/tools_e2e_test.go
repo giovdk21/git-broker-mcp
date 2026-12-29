@@ -70,8 +70,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 
 	aclDB, err := acl.New([]acl.TokenConfig{
-		{ID: "reader", Repos: map[string]string{"org/app": "read"}},
-		{ID: "writer", Repos: map[string]string{"org/app": "read+commit", "org/other": "read"}},
+		{ID: "reader", Repos: map[string]string{"github.com/org/app": "read"}},
+		{ID: "writer", Repos: map[string]string{"github.com/org/app": "read+commit", "github.com/org/other": "read"}},
 	})
 	if err != nil {
 		t.Fatalf("acl.New: %v", err)
@@ -144,12 +144,12 @@ func callListRepos(t *testing.T, cs *mcp.ClientSession) tools.ListReposOutput {
 func TestListReposEndToEnd(t *testing.T) {
 	f := newFixture(t)
 
-	// Reader sees only org/app at read tier.
+	// Reader sees only github.com/org/app at read tier.
 	out := callListRepos(t, f.connect(t, readerSecret))
 	if len(out.Repos) != 1 {
 		t.Fatalf("reader: expected 1 repo, got %+v", out.Repos)
 	}
-	if r := out.Repos[0]; r.ID != "org/app" || r.Forge != "github" || r.Tier != "read" {
+	if r := out.Repos[0]; r.ID != "github.com/org/app" || r.Forge != "github" || r.Tier != "read" {
 		t.Errorf("reader: unexpected repo entry: %+v", r)
 	}
 	// The fixture wires no forge executor: the CLI is still named from the
@@ -167,7 +167,7 @@ func TestListReposEndToEnd(t *testing.T) {
 	for _, r := range out.Repos {
 		tiers[r.ID] = r.Tier
 	}
-	if tiers["org/app"] != "read+commit" || tiers["org/other"] != "read" {
+	if tiers["github.com/org/app"] != "read+commit" || tiers["github.com/org/other"] != "read" {
 		t.Errorf("writer: unexpected tiers: %v", tiers)
 	}
 

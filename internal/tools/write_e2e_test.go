@@ -100,7 +100,7 @@ func newWriteFixtureFormat(t *testing.T, objectFormat string) *writeFixture {
 	gitOutW(t, "", append(initArgs, remote)...)
 
 	// Host clone: origin is the bare repo's local path, so the discovered
-	// repo ID falls back to the path under the scan root: "org/app".
+	// repo ID falls back to the path under the scan root: "no-remote/org/app".
 	host := filepath.Join(root, "org", "app")
 	if err := os.MkdirAll(filepath.Dir(host), 0o755); err != nil {
 		t.Fatal(err)
@@ -128,17 +128,17 @@ func newWriteFixtureFormat(t *testing.T, objectFormat string) *writeFixture {
 	if err := scanner.Rescan(); err != nil {
 		t.Fatalf("Rescan: %v", err)
 	}
-	if _, ok := scanner.Find("org/app"); !ok {
+	if _, ok := scanner.Find("no-remote/org/app"); !ok {
 		t.Fatalf("org/app not discovered: %+v", scanner.Repos())
 	}
 
 	aclDB, err := acl.New([]acl.TokenConfig{
 		{
 			ID:    "writer",
-			Repos: map[string]string{"org/app": "read+commit+push"},
+			Repos: map[string]string{"no-remote/org/app": "read+commit+push"},
 			Push:  &acl.PushConfig{Allow: []string{"feature/*"}},
 		},
-		{ID: "reader", Repos: map[string]string{"org/app": "read"}},
+		{ID: "reader", Repos: map[string]string{"no-remote/org/app": "read"}},
 	})
 	if err != nil {
 		t.Fatalf("acl.New: %v", err)
@@ -247,7 +247,7 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 
 	// create_branch.
 	cb, res := callReadTool[tools.CreateBranchOutput](t, cs, "create_branch", map[string]any{
-		"repo": "org/app", "branch": "feature/e2e",
+		"repo": "no-remote/org/app", "branch": "feature/e2e",
 	})
 	if res.IsError {
 		t.Fatalf("create_branch error: %s", res.Content)
@@ -291,7 +291,7 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 
 	// apply_commits step 1: metadata only → upload_required.
 	req1, res := callReadTool[tools.ApplyCommitsOutput](t, cs, "apply_commits", map[string]any{
-		"repo": "org/app", "branch": "feature/e2e", "base_sha": f.baseSHA, "commits": commitsMeta,
+		"repo": "no-remote/org/app", "branch": "feature/e2e", "base_sha": f.baseSHA, "commits": commitsMeta,
 	})
 	if res.IsError {
 		t.Fatalf("apply_commits metadata error: %s", res.Content)
@@ -314,7 +314,7 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 	// binding is the substitute guarantee.) Use a fresh metadata request
 	// so the capability is unconsumed.
 	reqFresh, res := callReadTool[tools.ApplyCommitsOutput](t, cs, "apply_commits", map[string]any{
-		"repo": "org/app", "branch": "feature/e2e", "base_sha": f.baseSHA, "commits": commitsMeta,
+		"repo": "no-remote/org/app", "branch": "feature/e2e", "base_sha": f.baseSHA, "commits": commitsMeta,
 	})
 	if res.IsError {
 		t.Fatalf("apply_commits fresh metadata error: %s", res.Content)
@@ -326,7 +326,7 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 
 	// apply_commits step 2: retry with request_state.
 	applied, res := callReadTool[tools.ApplyCommitsOutput](t, cs, "apply_commits", map[string]any{
-		"repo": "org/app", "request_state": req1.RequestState,
+		"repo": "no-remote/org/app", "request_state": req1.RequestState,
 	})
 	if res.IsError {
 		t.Fatalf("apply_commits retry error: %s", res.Content)
@@ -341,7 +341,7 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 
 	// verify: client tree + clean flag match host state.
 	verify, res := callReadTool[tools.VerifyOutput](t, cs, "verify", map[string]any{
-		"repo": "org/app", "branch": "feature/e2e", "head_tree_sha": clientTree, "dirty": false,
+		"repo": "no-remote/org/app", "branch": "feature/e2e", "head_tree_sha": clientTree, "dirty": false,
 	})
 	if res.IsError {
 		t.Fatalf("verify error: %s", res.Content)
@@ -352,7 +352,7 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 
 	// push (feature/* is allowed for the writer token).
 	pushed, res := callReadTool[tools.PushOutput](t, cs, "push", map[string]any{
-		"repo": "org/app", "branch": "feature/e2e",
+		"repo": "no-remote/org/app", "branch": "feature/e2e",
 	})
 	if res.IsError {
 		t.Fatalf("push error: %s", res.Content)
@@ -382,7 +382,7 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 	gitOutW(t, f.host, "checkout", "-q", "feature/e2e")
 
 	pull, res := callReadTool[tools.PullOutput](t, cs, "pull", map[string]any{
-		"repo": "org/app", "branch": "feature/e2e", "base_sha": applied.HeadSHA,
+		"repo": "no-remote/org/app", "branch": "feature/e2e", "base_sha": applied.HeadSHA,
 	})
 	if res.IsError {
 		t.Fatalf("pull error: %s", res.Content)
@@ -412,7 +412,7 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 
 	// pull again with the new head: no changes.
 	pull2, res := callReadTool[tools.PullOutput](t, cs, "pull", map[string]any{
-		"repo": "org/app", "branch": "feature/e2e", "base_sha": pull.HeadSHA,
+		"repo": "no-remote/org/app", "branch": "feature/e2e", "base_sha": pull.HeadSHA,
 	})
 	if res.IsError {
 		t.Fatalf("pull2 error: %s", res.Content)
@@ -423,7 +423,7 @@ func TestWriteLoopEndToEnd(t *testing.T) {
 
 	// switch_branch back to main.
 	sw, res := callReadTool[tools.SwitchBranchOutput](t, cs, "switch_branch", map[string]any{
-		"repo": "org/app", "branch": "main",
+		"repo": "no-remote/org/app", "branch": "main",
 	})
 	if res.IsError {
 		t.Fatalf("switch_branch error: %s", res.Content)
@@ -462,7 +462,7 @@ func TestWriteTierACLDenial(t *testing.T) {
 
 	for _, tool := range []string{"apply_commits", "push", "switch_branch", "create_branch", "bootstrap_import"} {
 		_, res := callReadTool[json.RawMessage](t, cs, tool, map[string]any{
-			"repo": "org/app", "branch": "feature/x", "base_sha": f.baseSHA,
+			"repo": "no-remote/org/app", "branch": "feature/x", "base_sha": f.baseSHA,
 			"commits": []map[string]any{{
 				"message": "m",
 				"patch":   map[string]any{"name": "p", "size": 1, "sha256": strings.Repeat("a", 64)},

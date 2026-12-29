@@ -10,7 +10,7 @@ func TestParseOrigin(t *testing.T) {
 	tests := []struct {
 		raw       string
 		overrides map[string]Forge
-		wantID    string
+		wantSlug  string
 		wantForge Forge
 		wantOK    bool
 	}{
@@ -54,18 +54,18 @@ func TestParseOrigin(t *testing.T) {
 		{"https://github.com/org/.git", nil, "", "", false},
 	}
 	for _, tt := range tests {
-		id, host, forge, ok := ParseOrigin(tt.raw, tt.overrides)
+		slug, host, forge, ok := ParseOrigin(tt.raw, tt.overrides)
 		if ok != tt.wantOK {
-			t.Errorf("ParseOrigin(%q) ok = %v, want %v (id=%q forge=%q)",
-				tt.raw, ok, tt.wantOK, id, forge)
+			t.Errorf("ParseOrigin(%q) ok = %v, want %v (slug=%q forge=%q)",
+				tt.raw, ok, tt.wantOK, slug, forge)
 			continue
 		}
 		if !tt.wantOK {
 			continue
 		}
-		if id != tt.wantID || forge != tt.wantForge {
+		if slug != tt.wantSlug || forge != tt.wantForge {
 			t.Errorf("ParseOrigin(%q) = (%q, %q), want (%q, %q)",
-				tt.raw, id, forge, tt.wantID, tt.wantForge)
+				tt.raw, slug, forge, tt.wantSlug, tt.wantForge)
 		}
 		if host == "" {
 			t.Errorf("ParseOrigin(%q) returned empty host for a parseable origin", tt.raw)
@@ -84,6 +84,7 @@ func TestParseOriginHost(t *testing.T) {
 		{"git@gitlab.com:group/sub/repo.git", "gitlab.com"},
 		{"https://Git.Example.COM/org/app.git", "git.example.com"},
 		{"https://user:pass@gitlab.example.com/org/app.git", "gitlab.example.com"},
+		{"https://[::1]/org/app.git", "::1"},
 	}
 	for _, tt := range tests {
 		_, host, _, ok := ParseOrigin(tt.raw, nil)
@@ -119,9 +120,9 @@ func TestScanDiscoversRepos(t *testing.T) {
 
 	// Normal repo with GitHub origin.
 	writeRepoConfig(t, filepath.Join(root, "org1", "app1"), "git@github.com:org1/app1.git")
-	// Repo with no origin -> ID from relative path, forge none.
+	// Repo with no origin -> ID no-remote/<relpath>, forge none.
 	writeRepoConfig(t, filepath.Join(root, "org1", "app2"), "")
-	// Repo with unparseable (local path) origin -> path ID, forge none.
+	// Repo with unparseable (local path) origin -> no-remote/<relpath>, forge none.
 	writeRepoConfig(t, filepath.Join(root, "local", "app3"), "/srv/repos/app3")
 	// Too deep (depth 4 > maxDepth 3).
 	writeRepoConfig(t, filepath.Join(root, "deep", "a", "b", "c", "repo"), "git@github.com:deep/repo.git")
@@ -150,10 +151,11 @@ func TestScanDiscoversRepos(t *testing.T) {
 	want := map[string]struct {
 		forge  Forge
 		origin string
+		slug   string
 	}{
-		"org1/app1":  {ForgeGitHub, "git@github.com:org1/app1.git"},
-		"org1/app2":  {ForgeNone, ""},
-		"local/app3": {ForgeNone, "/srv/repos/app3"},
+		"github.com/org1/app1": {ForgeGitHub, "git@github.com:org1/app1.git", "org1/app1"},
+		"no-remote/org1/app2":  {ForgeNone, "", "org1/app2"},
+		"no-remote/local/app3": {ForgeNone, "/srv/repos/app3", "local/app3"},
 	}
 	if len(got) != len(want) {
 		t.Errorf("discovered %d repos, want %d: %v", len(got), len(want), keys(got))
@@ -169,6 +171,9 @@ func TestScanDiscoversRepos(t *testing.T) {
 		}
 		if r.Origin != w.origin {
 			t.Errorf("repo %q origin = %q, want %q", id, r.Origin, w.origin)
+		}
+		if r.Slug != w.slug {
+			t.Errorf("repo %q slug = %q, want %q", id, r.Slug, w.slug)
 		}
 		if r.Path == "" || !filepath.IsAbs(r.Path) {
 			t.Errorf("repo %q path not absolute: %q", id, r.Path)
@@ -192,7 +197,7 @@ func TestScanDepthBoundary(t *testing.T) {
 	if err := s.Rescan(); err != nil {
 		t.Fatalf("Rescan: %v", err)
 	}
-	if _, ok := s.Find("a/b/c"); !ok {
+	if _, ok := s.Find("github.com/a/b/c"); !ok {
 		t.Error("repo at exactly maxDepth should be discovered")
 	}
 
@@ -203,7 +208,7 @@ func TestScanDepthBoundary(t *testing.T) {
 	if err := s2.Rescan(); err != nil {
 		t.Fatalf("Rescan: %v", err)
 	}
-	if _, ok := s2.Find("a/b/c"); ok {
+	if _, ok := s2.Find("github.com/a/b/c"); ok {
 		t.Error("repo deeper than maxDepth should not be discovered")
 	}
 }
@@ -224,6 +229,9 @@ func TestScanDuplicateIDsFirstRootWins(t *testing.T) {
 	repos := s.Repos()
 	if len(repos) != 1 {
 		t.Fatalf("expected 1 repo after dedup, got %d", len(repos))
+	}
+	if repos[0].ID != "github.com/org/app" {
+		t.Errorf("dedup key = %q, want github.com/org/app", repos[0].ID)
 	}
 	wantPath := filepath.Join(root1, "app")
 	if repos[0].Path != wantPath {
@@ -340,4 +348,105 @@ func keys(m map[string]Repo) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+func TestIsReservedHost(t *testing.T) {
+	for _, host := range []string{"no-remote", "NO-REMOTE", "No-Remote", "no-remote."} {
+		if !isReservedHost(host) {
+			t.Errorf("isReservedHost(%q) = false, want true", host)
+		}
+	}
+	for _, host := range []string{"", "github.com", "no-remoteX", "xno-remote", "no-remote.example.com"} {
+		if isReservedHost(host) {
+			t.Errorf("isReservedHost(%q) = true, want false", host)
+		}
+	}
+}
+
+// TestScanSamePathDifferentHostsBothDiscovered checks that repos with the
+// same origin path on different hosts get distinct composed IDs and are both
+// discovered — previously the host was discarded from the ID, so the second
+// repo was silently dropped by the first-wins dedup.
+func TestScanSamePathDifferentHostsBothDiscovered(t *testing.T) {
+	root := t.TempDir()
+	writeRepoConfig(t, filepath.Join(root, "gh", "app"), "git@github.com:org/app.git")
+	writeRepoConfig(t, filepath.Join(root, "gl", "app"), "git@gitlab.com:org/app.git")
+
+	s, err := NewScanner([]string{root}, 3, nil, nil)
+	if err != nil {
+		t.Fatalf("NewScanner: %v", err)
+	}
+	if err := s.Rescan(); err != nil {
+		t.Fatalf("Rescan: %v", err)
+	}
+	got := map[string]Repo{}
+	for _, r := range s.Repos() {
+		got[r.ID] = r
+	}
+	if len(got) != 2 {
+		t.Fatalf("discovered %d repos, want 2 (same path, different hosts): %v", len(got), keys(got))
+	}
+	gh, ok := got["github.com/org/app"]
+	if !ok || gh.Host != "github.com" || gh.Slug != "org/app" || gh.Forge != ForgeGitHub {
+		t.Errorf("github repo = %+v, want id github.com/org/app host github.com slug org/app", gh)
+	}
+	gl, ok := got["gitlab.com/org/app"]
+	if !ok || gl.Host != "gitlab.com" || gl.Slug != "org/app" || gl.Forge != ForgeGitLab {
+		t.Errorf("gitlab repo = %+v, want id gitlab.com/org/app host gitlab.com slug org/app", gl)
+	}
+}
+
+// TestScanReservedHostSkipped checks that an origin whose hostname is the
+// reserved local pseudo-host is refused at scan time (so a real host can
+// never collide with a local repo's no-remote/<path> ID), while other repos
+// are still discovered.
+func TestScanReservedHostSkipped(t *testing.T) {
+	root := t.TempDir()
+	writeRepoConfig(t, filepath.Join(root, "evil", "app"), "git@no-remote:org/app.git")
+	writeRepoConfig(t, filepath.Join(root, "evil2", "app"), "https://NO-REMOTE./org/app.git")
+	writeRepoConfig(t, filepath.Join(root, "ok", "app"), "git@github.com:org/app.git")
+
+	s, err := NewScanner([]string{root}, 3, nil, nil)
+	if err != nil {
+		t.Fatalf("NewScanner: %v", err)
+	}
+	if err := s.Rescan(); err != nil {
+		t.Fatalf("Rescan: %v", err)
+	}
+	got := map[string]Repo{}
+	for _, r := range s.Repos() {
+		got[r.ID] = r
+	}
+	if len(got) != 1 {
+		t.Fatalf("discovered %d repos, want 1 (reserved-host repos skipped): %v", len(got), keys(got))
+	}
+	if _, ok := got["github.com/org/app"]; !ok {
+		t.Errorf("normal repo not discovered: %v", keys(got))
+	}
+}
+
+// TestScanLocalFallbackRootRepo checks the fallback ID for a repo sitting
+// directly at the scan root (relative path "."): no-remote/<root base>.
+func TestScanLocalFallbackRootRepo(t *testing.T) {
+	root := t.TempDir()
+	writeRepoConfig(t, root, "")
+
+	s, err := NewScanner([]string{root}, 3, nil, nil)
+	if err != nil {
+		t.Fatalf("NewScanner: %v", err)
+	}
+	if err := s.Rescan(); err != nil {
+		t.Fatalf("Rescan: %v", err)
+	}
+	repos := s.Repos()
+	if len(repos) != 1 {
+		t.Fatalf("discovered %d repos, want 1", len(repos))
+	}
+	want := LocalPseudoHost + "/" + filepath.Base(root)
+	if repos[0].ID != want {
+		t.Errorf("root repo ID = %q, want %q", repos[0].ID, want)
+	}
+	if repos[0].Host != "" || repos[0].Forge != ForgeNone {
+		t.Errorf("root repo host/forge = %q/%q, want empty/none", repos[0].Host, repos[0].Forge)
+	}
 }

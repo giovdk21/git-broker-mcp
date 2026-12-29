@@ -14,20 +14,20 @@ func TestLinkRepoContent(t *testing.T) {
 	ghFakeRepo(t, root)
 
 	d, _ := newForgeDeps(t, root)
-	out, err := callTool(t, linkRepo(d, "reader"), LinkRepoInput{repoInput: ri("org/app")})
+	out, err := callTool(t, linkRepo(d, "reader"), LinkRepoInput{repoInput: ri("github.com/org/app")})
 	if err != nil {
 		t.Fatalf("link_repo: %v", err)
 	}
 	if out.File != LinkFileName {
 		t.Errorf("file = %q, want %q", out.File, LinkFileName)
 	}
-	if out.Content.Version != LinkFileVersion || !out.Content.Enabled || out.Content.Repo != "org/app" {
-		t.Errorf("content = %+v, want {version:%d enabled:true repo:org/app}", out.Content, LinkFileVersion)
+	if out.Content.Version != LinkFileVersion || !out.Content.Enabled || out.Content.Repo != "github.com/org/app" {
+		t.Errorf("content = %+v, want {version:%d enabled:true repo:github.com/org/app}", out.Content, LinkFileVersion)
 	}
-	if out.Repo.ID != "org/app" || out.Repo.Forge != "github" || out.Repo.Tier != "read" {
-		t.Errorf("repo = %+v, want id org/app forge github tier read", out.Repo)
+	if out.Repo.ID != "github.com/org/app" || out.Repo.Forge != "github" || out.Repo.Tier != "read" {
+		t.Errorf("repo = %+v, want id github.com/org/app forge github tier read", out.Repo)
 	}
-	for _, want := range []string{"cannot write client files", ".gitignore", "bearer secret", "repo=org/app"} {
+	for _, want := range []string{"cannot write client files", ".gitignore", "bearer secret", "repo=github.com/org/app"} {
 		if !strings.Contains(out.Instructions, want) {
 			t.Errorf("instructions missing %q: %s", want, out.Instructions)
 		}

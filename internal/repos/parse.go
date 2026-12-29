@@ -10,20 +10,22 @@ import (
 // leading slash). Local paths are filtered out before this is consulted.
 var scpLike = regexp.MustCompile(`^(?:([^@/]+)@)?([^:/]+):(.+)$`)
 
-// ParseOrigin derives the repo ID, host, and forge from an origin URL.
+// ParseOrigin derives the repo slug, host, and forge from an origin URL.
 //
 // Handled forms: git@github.com:org/app.git, ssh://git@host/org/app.git,
 // https://host/org/app.git (also http, git schemes). Local paths (absolute,
 // relative, Windows drive/UNC, file://) and unparseable URLs return ok=false;
-// the caller then falls back to a path-derived ID with forge none.
+// the caller then falls back to a path-derived identity with forge none.
 //
-// The repo ID is the full URL path minus leading/trailing slashes and a
+// The slug is the full URL path minus leading/trailing slashes and a
 // trailing ".git" (so GitLab subgroups survive: group/sub/repo). The host is
 // the lowercased hostname (used by forge routing for GH_HOST / GITLAB_HOST).
-// Forge classification: explicit overrides win, then host heuristics
+// The repo ID is composed by the caller as host + "/" + slug, so repos with
+// the same path on different hosts never share an identity. Forge
+// classification: explicit overrides win, then host heuristics
 // (github.com or any host containing "github" -> github; same for gitlab),
 // else none.
-func ParseOrigin(raw string, overrides map[string]Forge) (id, host string, forge Forge, ok bool) {
+func ParseOrigin(raw string, overrides map[string]Forge) (slug, host string, forge Forge, ok bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", "", ForgeNone, false
@@ -50,11 +52,11 @@ func ParseOrigin(raw string, overrides map[string]Forge) (id, host string, forge
 		return "", "", ForgeNone, false
 	}
 
-	id = cleanRepoPath(path)
-	if id == "" || host == "" {
+	slug = cleanRepoPath(path)
+	if slug == "" || host == "" {
 		return "", "", ForgeNone, false
 	}
-	return id, host, classifyForge(host, overrides), true
+	return slug, host, classifyForge(host, overrides), true
 }
 
 // isLocalPath reports whether raw is a filesystem path rather than a remote
@@ -76,7 +78,7 @@ func isLetter(b byte) bool {
 	return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
 
-// cleanRepoPath normalizes a URL path to a repo ID: strips one leading and
+// cleanRepoPath normalizes a URL path to a repo slug: strips one leading and
 // any trailing slashes plus a trailing ".git", and rejects empty, dot, or
 // traversal segments (so "//app" or "/../app" are refused, not collapsed).
 func cleanRepoPath(p string) string {

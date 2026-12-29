@@ -25,7 +25,7 @@ type LinkRepoInput struct {
 type LinkFileContent struct {
 	Version int    `json:"version" jsonschema:"Link file schema version (currently 1)"`
 	Enabled bool   `json:"enabled" jsonschema:"True when this project is opted into the broker"`
-	Repo    string `json:"repo" jsonschema:"Broker repo ID this project is linked to, e.g. org/app"`
+	Repo    string `json:"repo" jsonschema:"Broker repo ID this project is linked to, e.g. github.com/org/app"`
 }
 
 // LinkRepoOutput is the result of the link_repo tool.

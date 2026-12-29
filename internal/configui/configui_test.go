@@ -63,12 +63,12 @@ func richConfig(t *testing.T, root string) *config.Config {
 		Tokens: map[string]config.Token{
 			"agent-trusted": {
 				Secret: "trusted-secret-0123456789abcdef",
-				Repos:  map[string]string{"org/app": "read+commit+push+merge"},
+				Repos:  map[string]string{"github.com/org/app": "read+commit+push+merge"},
 				Push:   &config.PushRules{Allow: []string{"feature/*"}, Deny: []string{}},
 			},
 			"agent-readonly": {
 				Secret: "readonly-secret-0123456789abcdef",
-				Repos:  map[string]string{"org/app": "read"},
+				Repos:  map[string]string{"github.com/org/app": "read"},
 			},
 		},
 		Audit: config.AuditConfig{Path: filepath.Join(root, "audit.jsonl")},
@@ -232,12 +232,12 @@ func TestPageRendersLoadedConfig(t *testing.T) {
 		t.Errorf("roots = %v, want %v", st.Roots, cfg.Scan.Roots)
 	}
 	// Repos discovered server-side with origin-derived IDs and forge badges.
-	if len(st.Repos) != 1 || st.Repos[0].ID != "org/app" || st.Repos[0].Forge != "github" {
-		t.Errorf("repos = %+v, want org/app github", st.Repos)
+	if len(st.Repos) != 1 || st.Repos[0].ID != "github.com/org/app" || st.Repos[0].Forge != "github" {
+		t.Errorf("repos = %+v, want github.com/org/app github", st.Repos)
 	}
 	// Grants inverted to repo → token → tier.
 	wantGrants := map[string]map[string]string{
-		"org/app": {"agent-trusted": "read+commit+push+merge", "agent-readonly": "read"},
+		"github.com/org/app": {"agent-trusted": "read+commit+push+merge", "agent-readonly": "read"},
 	}
 	if !reflect.DeepEqual(st.Grants, wantGrants) {
 		t.Errorf("grants = %+v, want %+v", st.Grants, wantGrants)
@@ -368,8 +368,8 @@ func TestSaveAppliesEdits(t *testing.T) {
 	// entirely (the schema rejects grant-less tokens — revoking all of a
 	// token's access means removing the token), add a new token with a
 	// client-generated secret.
-	req.Grants["org/app"]["agent-trusted"] = "read+commit"
-	delete(req.Grants["org/app"], "agent-readonly")
+	req.Grants["github.com/org/app"]["agent-trusted"] = "read+commit"
+	delete(req.Grants["github.com/org/app"], "agent-readonly")
 	kept := req.Tokens[:0]
 	for _, tk := range req.Tokens {
 		if tk.ID != "agent-readonly" {
@@ -378,7 +378,7 @@ func TestSaveAppliesEdits(t *testing.T) {
 	}
 	req.Tokens = kept
 	req.Tokens = append(req.Tokens, tokenState{ID: "agent-new", Secret: "newsecret-0123456789abcdef"})
-	req.Grants["org/app"]["agent-new"] = "read"
+	req.Grants["github.com/org/app"]["agent-new"] = "read"
 	req.Advanced.Listen = "127.0.0.1:9999"
 
 	var saveResp map[string]any
@@ -389,14 +389,14 @@ func TestSaveAppliesEdits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if got := after.Tokens["agent-trusted"].Repos["org/app"]; got != "read+commit" {
+	if got := after.Tokens["agent-trusted"].Repos["github.com/org/app"]; got != "read+commit" {
 		t.Errorf("agent-trusted tier = %q, want read+commit", got)
 	}
 	if _, ok := after.Tokens["agent-readonly"]; ok {
 		t.Error("agent-readonly should have been removed")
 	}
 	newTok, ok := after.Tokens["agent-new"]
-	if !ok || newTok.Secret != "newsecret-0123456789abcdef" || newTok.Repos["org/app"] != "read" {
+	if !ok || newTok.Secret != "newsecret-0123456789abcdef" || newTok.Repos["github.com/org/app"] != "read" {
 		t.Errorf("agent-new = %+v", newTok)
 	}
 	if after.Server.Listen != "127.0.0.1:9999" {
@@ -439,7 +439,7 @@ func TestMissingConfigCreatedOnSave(t *testing.T) {
 	}
 
 	// Save creates the file (atomic path, 0600 on POSIX).
-	req := validSaveRequest(t, root, "org/app")
+	req := validSaveRequest(t, root, "github.com/org/app")
 	var saveResp map[string]any
 	if code := postJSON(t, pageURL(s, ts)+"api/save", req, &saveResp); code != http.StatusOK {
 		t.Fatalf("save: HTTP %d %v", code, saveResp)
@@ -448,7 +448,7 @@ func TestMissingConfigCreatedOnSave(t *testing.T) {
 	if err != nil {
 		t.Fatalf("created config does not load: %v", err)
 	}
-	if loaded.Tokens["agent-1"].Repos["org/app"] != "read+commit" {
+	if loaded.Tokens["agent-1"].Repos["github.com/org/app"] != "read+commit" {
 		t.Errorf("created config tokens = %+v", loaded.Tokens)
 	}
 	if runtime.GOOS != "windows" {
@@ -479,7 +479,7 @@ func TestSaveValidationErrors(t *testing.T) {
 	defer ts.Close()
 
 	// Invalid state: no roots, short secret, no grants.
-	req := validSaveRequest(t, root, "org/app")
+	req := validSaveRequest(t, root, "github.com/org/app")
 	req.Roots = nil
 	req.Tokens[0].Secret = "short"
 	req.Grants = nil
@@ -498,7 +498,7 @@ func TestSaveValidationErrors(t *testing.T) {
 	}
 
 	// A new token without a secret is rejected with a clear message.
-	req = validSaveRequest(t, root, "org/app")
+	req = validSaveRequest(t, root, "github.com/org/app")
 	req.Tokens = append(req.Tokens, tokenState{ID: "agent-2"})
 	if code := postJSON(t, pageURL(s, ts)+"api/save", req, &errResp); code != http.StatusBadRequest {
 		t.Fatalf("save: HTTP %d, want 400", code)
@@ -509,7 +509,7 @@ func TestSaveValidationErrors(t *testing.T) {
 
 	// A token left with zero grants is rejected (the schema forbids empty
 	// repo maps — revoking all access means removing the token).
-	req = validSaveRequest(t, root, "org/app")
+	req = validSaveRequest(t, root, "github.com/org/app")
 	req.Tokens = append(req.Tokens, tokenState{ID: "agent-2", Secret: "0123456789abcdef0123456789abcdef"})
 	if code := postJSON(t, pageURL(s, ts)+"api/save", req, &errResp); code != http.StatusBadRequest {
 		t.Fatalf("save: HTTP %d, want 400", code)
@@ -618,7 +618,7 @@ func TestScanEndpoint(t *testing.T) {
 	for _, r := range scanResp.Repos {
 		got[r.ID] = r.Forge
 	}
-	want := map[string]string{"org/app": "github", "group/sub/repo": "gitlab", "local/thing": "none"}
+	want := map[string]string{"github.com/org/app": "github", "gitlab.com/group/sub/repo": "gitlab", "no-remote/local/thing": "none"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("scan repos = %v, want %v", got, want)
 	}
@@ -718,7 +718,7 @@ func TestServerExitsAfterSave(t *testing.T) {
 	s, _ := newTestServer(t, path, nil)
 	base, ch := runEditor(t, s)
 
-	req := validSaveRequest(t, root, "org/app")
+	req := validSaveRequest(t, root, "github.com/org/app")
 	var saveResp map[string]any
 	if code := postJSON(t, base+"api/save", req, &saveResp); code != http.StatusOK {
 		t.Fatalf("save: HTTP %d %v", code, saveResp)
@@ -930,7 +930,7 @@ func TestHostIdentityHintPrefill(t *testing.T) {
 		Scan:         config.ScanConfig{Roots: []string{dir}, MaxDepth: 1},
 		HostIdentity: config.HostIdentity{Name: "Stored Name", Email: "stored@example.com"},
 		Tokens: map[string]config.Token{
-			"t": {Secret: "0123456789abcdef", Repos: map[string]string{"org/app": "read"}},
+			"t": {Secret: "0123456789abcdef", Repos: map[string]string{"github.com/org/app": "read"}},
 		},
 		Audit: config.AuditConfig{Path: filepath.Join(dir, "audit.jsonl")},
 	}

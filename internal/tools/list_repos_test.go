@@ -32,15 +32,15 @@ func TestListReposForgeCLIAvailability(t *testing.T) {
 		t.Fatalf("repos = %+v, want 3", out.Repos)
 	}
 
-	gh := byID["org/app"]
+	gh := byID["github.com/org/app"]
 	if gh.Forge != "github" || gh.ForgeCLI != "gh" || !gh.ForgeCLIAvailable {
 		t.Errorf("github repo = %+v, want forge_cli gh available", gh)
 	}
-	gl := byID["group/sub/repo"]
+	gl := byID["gitlab.com/group/sub/repo"]
 	if gl.Forge != "gitlab" || gl.ForgeCLI != "glab" || !gl.ForgeCLIAvailable {
 		t.Errorf("gitlab repo = %+v, want forge_cli glab available", gl)
 	}
-	local := byID["local/app"]
+	local := byID["no-remote/local/app"]
 	if local.Forge != "none" || local.ForgeCLI != "" || local.ForgeCLIAvailable {
 		t.Errorf("git-only repo = %+v, want no forge_cli, unavailable", local)
 	}

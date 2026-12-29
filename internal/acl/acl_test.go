@@ -78,9 +78,9 @@ func TestTierStringRoundTrip(t *testing.T) {
 func newTestACL(t *testing.T) *ACL {
 	t.Helper()
 	a, err := New([]TokenConfig{
-		{ID: "reader", Repos: map[string]string{"org/app": "read"}},
-		{ID: "committer", Repos: map[string]string{"org/app": "read+commit", "org/infra": "read+commit+push+merge"}},
-		{ID: "pusher", Repos: map[string]string{"org/app": "read+commit+push"},
+		{ID: "reader", Repos: map[string]string{"github.com/org/app": "read"}},
+		{ID: "committer", Repos: map[string]string{"github.com/org/app": "read+commit", "github.com/org/infra": "read+commit+push+merge"}},
+		{ID: "pusher", Repos: map[string]string{"github.com/org/app": "read+commit+push"},
 			Push: &PushConfig{Allow: []string{"feature/*", "agent/**"}, Deny: []string{"main", "master"}}},
 	})
 	if err != nil {
@@ -96,20 +96,20 @@ func TestAuthorizeMatrix(t *testing.T) {
 		required    Tier
 		want        bool
 	}{
-		{"reader", "org/app", TierRead, true},
-		{"reader", "org/app", TierCommit, false},
+		{"reader", "github.com/org/app", TierRead, true},
+		{"reader", "github.com/org/app", TierCommit, false},
 		{"reader", "org/other", TierRead, false},
-		{"committer", "org/app", TierCommit, true},
-		{"committer", "org/app", TierPush, false},
-		{"committer", "org/app", TierMerge, false},
-		{"committer", "org/infra", TierMerge, true},
-		{"committer", "org/infra", TierPush, true},
-		{"committer", "org/infra", TierRead, true},
-		{"pusher", "org/app", TierPush, true},
-		{"pusher", "org/app", TierMerge, false},
-		{"pusher", "org/app", TierCommit, true},
-		{"nosuchtoken", "org/app", TierRead, false},
-		{"reader", "org/app", TierNone, false},
+		{"committer", "github.com/org/app", TierCommit, true},
+		{"committer", "github.com/org/app", TierPush, false},
+		{"committer", "github.com/org/app", TierMerge, false},
+		{"committer", "github.com/org/infra", TierMerge, true},
+		{"committer", "github.com/org/infra", TierPush, true},
+		{"committer", "github.com/org/infra", TierRead, true},
+		{"pusher", "github.com/org/app", TierPush, true},
+		{"pusher", "github.com/org/app", TierMerge, false},
+		{"pusher", "github.com/org/app", TierCommit, true},
+		{"nosuchtoken", "github.com/org/app", TierRead, false},
+		{"reader", "github.com/org/app", TierNone, false},
 	}
 	for _, tt := range tests {
 		if got := a.Authorize(tt.token, tt.repo, tt.required); got != tt.want {

@@ -66,7 +66,8 @@ func newTestExecutor(t *testing.T) *Executor {
 func ghRepo(t *testing.T) repos.Repo {
 	t.Helper()
 	return repos.Repo{
-		ID:     "org/app",
+		ID:     "github.com/org/app",
+		Slug:   "org/app",
 		Path:   t.TempDir(),
 		Forge:  repos.ForgeGitHub,
 		Host:   "github.com",
@@ -77,7 +78,8 @@ func ghRepo(t *testing.T) repos.Repo {
 func glabRepo(t *testing.T) repos.Repo {
 	t.Helper()
 	return repos.Repo{
-		ID:     "group/sub/repo",
+		ID:     "gitlab.example.com/group/sub/repo",
+		Slug:   "group/sub/repo",
 		Path:   t.TempDir(),
 		Forge:  repos.ForgeGitLab,
 		Host:   "gitlab.example.com",

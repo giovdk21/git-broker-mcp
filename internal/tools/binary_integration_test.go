@@ -103,7 +103,7 @@ func TestBinaryBombRejectedIntegration(t *testing.T) {
 		t.Fatalf("patch unexpectedly large: %d bytes (zeros should compress well)", len(patch))
 	}
 
-	_, err = applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	_, err = applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"bomb"}, [][]byte{patch})
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeTooLarge {
@@ -140,7 +140,7 @@ func TestBinaryRoundTripIntegration(t *testing.T) {
 	sha := gitOut(t, client, "rev-parse", "HEAD")
 	patch := []byte(gitOut(t, client, "format-patch", "-1", "--binary", "--stdout", sha))
 
-	out, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	out, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"add blob"}, [][]byte{patch})
 	if err != nil {
 		t.Fatalf("apply new binary: %v", err)
@@ -170,7 +170,7 @@ func TestBinaryRoundTripIntegration(t *testing.T) {
 	sha2 := gitOut(t, client, "rev-parse", "HEAD")
 	patch2 := []byte(gitOut(t, client, "format-patch", "-1", "--binary", "--stdout", sha2))
 
-	out2, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", out.HeadSHA),
+	out2, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", out.HeadSHA),
 		[]string{"mod blob"}, [][]byte{patch2})
 	if err != nil {
 		t.Fatalf("apply binary modification: %v", err)

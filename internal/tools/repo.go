@@ -31,7 +31,7 @@ const (
 
 // repoInput is embedded by every tool input that targets one repo.
 type repoInput struct {
-	Repo string `json:"repo" jsonschema:"Repository ID, e.g. org/app (see list_repos)"`
+	Repo string `json:"repo" jsonschema:"Repository ID, e.g. github.com/org/app (see list_repos)"`
 }
 
 // findRepo resolves a repo ID to its discovered on-disk repo.

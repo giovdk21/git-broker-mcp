@@ -32,7 +32,7 @@ func mustSetIdentity(t *testing.T, d *Deps, repo, name, email string) {
 func TestRewriteUnpushedIdentityPlanAndConfirm(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t) // initial commit pushed; origin/main tracking ref exists
-	d, auditBuf, _ := newWriteDeps(t, f.root, writerTokens())
+	d, auditBuf, _ := newWriteDeps(t, f.root, writerTokensLocal())
 
 	// Two local commits on the host, authored with the fixture's local
 	// identity (Test User) — these are the unpushed commits.
@@ -49,10 +49,10 @@ func TestRewriteUnpushedIdentityPlanAndConfirm(t *testing.T) {
 	oldDate := gitOut(t, f.host, "show", "-s", "--format=%at", oldShas[0])
 
 	// Target identity via set_repo_identity (the single source of truth).
-	mustSetIdentity(t, d, "org/app", "Alice", "alice@example.com")
+	mustSetIdentity(t, d, "no-remote/org/app", "Alice", "alice@example.com")
 
 	h := rewriteUnpushedIdentityTool(d, "writer")
-	in := RewriteUnpushedIdentityInput{repoInput: repoInput{Repo: "org/app"}}
+	in := RewriteUnpushedIdentityInput{repoInput: repoInput{Repo: "no-remote/org/app"}}
 
 	// Plan mode: lists exactly the unpushed commits, mutates nothing.
 	plan, err := callTool(t, h, RewriteUnpushedIdentityInput{repoInput: in.repoInput, Confirm: false})
@@ -145,12 +145,12 @@ func TestRewriteUnpushedIdentityPlanAndConfirm(t *testing.T) {
 func TestRewriteUnpushedIdentityRequiresLocalIdentity(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t)
-	d, _, _ := newWriteDeps(t, f.root, writerTokens())
+	d, _, _ := newWriteDeps(t, f.root, writerTokensLocal())
 	gitOut(t, f.host, "config", "--local", "--unset", "user.name")
 	gitOut(t, f.host, "config", "--local", "--unset", "user.email")
 
 	_, err := callTool(t, rewriteUnpushedIdentityTool(d, "writer"), RewriteUnpushedIdentityInput{
-		repoInput: repoInput{Repo: "org/app"},
+		repoInput: repoInput{Repo: "no-remote/org/app"},
 		Confirm:   true,
 	})
 	wantCode(t, err, CodeInvalidArg)
@@ -164,12 +164,12 @@ func TestRewriteUnpushedIdentityRequiresLocalIdentity(t *testing.T) {
 func TestRewriteUnpushedIdentityNothingUnpushed(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t) // everything pushed
-	d, _, _ := newWriteDeps(t, f.root, writerTokens())
-	mustSetIdentity(t, d, "org/app", "Alice", "alice@example.com")
+	d, _, _ := newWriteDeps(t, f.root, writerTokensLocal())
+	mustSetIdentity(t, d, "no-remote/org/app", "Alice", "alice@example.com")
 	oldTip := gitOut(t, f.host, "rev-parse", "HEAD")
 
 	out, err := callTool(t, rewriteUnpushedIdentityTool(d, "writer"), RewriteUnpushedIdentityInput{
-		repoInput: repoInput{Repo: "org/app"},
+		repoInput: repoInput{Repo: "no-remote/org/app"},
 		Confirm:   true,
 	})
 	if err != nil {
@@ -187,12 +187,12 @@ func TestRewriteUnpushedIdentityNothingUnpushed(t *testing.T) {
 func TestRewriteUnpushedIdentityDetachedHead(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t)
-	d, _, _ := newWriteDeps(t, f.root, writerTokens())
-	mustSetIdentity(t, d, "org/app", "Alice", "alice@example.com")
+	d, _, _ := newWriteDeps(t, f.root, writerTokensLocal())
+	mustSetIdentity(t, d, "no-remote/org/app", "Alice", "alice@example.com")
 	gitOut(t, f.host, "checkout", "-q", "--detach", "HEAD")
 
 	_, err := callTool(t, rewriteUnpushedIdentityTool(d, "writer"), RewriteUnpushedIdentityInput{
-		repoInput: repoInput{Repo: "org/app"},
+		repoInput: repoInput{Repo: "no-remote/org/app"},
 		Confirm:   true,
 	})
 	wantCode(t, err, CodeInvalidArg)
@@ -241,8 +241,8 @@ func TestRewriteCommitObject(t *testing.T) {
 func TestRewriteUnpushedIdentityHugeCommitRefused(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t)
-	d, _, _ := newWriteDeps(t, f.root, writerTokens())
-	mustSetIdentity(t, d, "org/app", "Alice", "alice@example.com")
+	d, _, _ := newWriteDeps(t, f.root, writerTokensLocal())
+	mustSetIdentity(t, d, "no-remote/org/app", "Alice", "alice@example.com")
 
 	// One unpushed commit whose object exceeds the capture cap: small
 	// subject (so the plan log stays small), huge message body.
@@ -260,7 +260,7 @@ func TestRewriteUnpushedIdentityHugeCommitRefused(t *testing.T) {
 	oldTip := gitOut(t, f.host, "rev-parse", "HEAD")
 
 	_, err := callTool(t, rewriteUnpushedIdentityTool(d, "writer"), RewriteUnpushedIdentityInput{
-		repoInput: repoInput{Repo: "org/app"},
+		repoInput: repoInput{Repo: "no-remote/org/app"},
 		Confirm:   true,
 	})
 	wantCode(t, err, CodeTooLarge)
@@ -282,13 +282,13 @@ func TestRewriteUnpushedIdentityNoRemote(t *testing.T) {
 	commitAll(t, host, "local one")
 	writeFile(t, host, "b.txt", "b\n")
 	commitAll(t, host, "local two")
-	d, _, _ := newWriteDeps(t, root, writerTokens())
-	mustSetIdentity(t, d, "org/app", "Alice", "alice@example.com")
+	d, _, _ := newWriteDeps(t, root, writerTokensLocal())
+	mustSetIdentity(t, d, "no-remote/org/app", "Alice", "alice@example.com")
 	oldTip := gitOut(t, host, "rev-parse", "HEAD")
 	oldTree := gitOut(t, host, "rev-parse", "HEAD^{tree}")
 
 	h := rewriteUnpushedIdentityTool(d, "writer")
-	in := RewriteUnpushedIdentityInput{repoInput: repoInput{Repo: "org/app"}}
+	in := RewriteUnpushedIdentityInput{repoInput: repoInput{Repo: "no-remote/org/app"}}
 
 	// Plan mode: the whole 3-commit history is in scope, nothing mutated.
 	plan, err := callTool(t, h, RewriteUnpushedIdentityInput{repoInput: in.repoInput, Confirm: false})

@@ -55,8 +55,9 @@ noted where they exist.
   signature validity matters. Possible future exploration: a broker-held
   signing key signing host-side commits (would need a superseding ADR).
 - **Repos without an origin remote are local-only.** A host clone with no
-  `origin` is still discovered (the repo ID falls back to its relative path
-  under the scan root) and fully usable for local operations — the read
+  `origin` is still discovered (the repo ID becomes
+  `no-remote/<relative path under the scan root>`) and fully usable for local
+  operations — the read
   tools, `apply_commits`, the branch tools, `verify`, and `pull` (which
   diffs two local host commits and never touches the network, so operator
   commits made directly on the host reach the client). `fetch` and `push`

@@ -50,7 +50,7 @@ func newScannedDeps(t *testing.T, root string, tokens []acl.TokenConfig) *Deps {
 }
 
 // newNoOriginDeps builds a Deps over a scan root containing one REAL git
-// repo without an origin remote (repo ID "local/app", branch main with one
+// repo without an origin remote (repo ID "no-remote/local/app", branch main with one
 // commit).
 func newNoOriginDeps(t *testing.T) (*Deps, string) {
 	t.Helper()
@@ -58,7 +58,7 @@ func newNoOriginDeps(t *testing.T) (*Deps, string) {
 	dir := filepath.Join(root, "local", "app")
 	initRepo(t, dir, "") // real repo, no origin (helper in read_tools_test.go)
 	d := newScannedDeps(t, root, []acl.TokenConfig{
-		{ID: "writer", Repos: map[string]string{"local/app": "read+commit+push"}},
+		{ID: "writer", Repos: map[string]string{"no-remote/local/app": "read+commit+push"}},
 	})
 	return d, dir
 }
@@ -67,7 +67,7 @@ func newNoOriginDeps(t *testing.T) (*Deps, string) {
 // repo without an origin remote, instead of git's cryptic failure.
 func TestFetchNoOrigin(t *testing.T) {
 	d, _ := newNoOriginDeps(t)
-	_, err := callTool(t, fetchTool(d, "writer"), FetchInput{repoInput: repoInput{Repo: "local/app"}})
+	_, err := callTool(t, fetchTool(d, "writer"), FetchInput{repoInput: repoInput{Repo: "no-remote/local/app"}})
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeNoRemote {
 		t.Fatalf("err = %v, want code %q", err, CodeNoRemote)
@@ -77,7 +77,7 @@ func TestFetchNoOrigin(t *testing.T) {
 // TestPushNoOrigin checks push fails with no_remote before any git runs.
 func TestPushNoOrigin(t *testing.T) {
 	d, _ := newNoOriginDeps(t)
-	_, err := callTool(t, pushTool(d, "writer"), PushInput{repoInput: repoInput{Repo: "local/app"}, Branch: "main"})
+	_, err := callTool(t, pushTool(d, "writer"), PushInput{repoInput: repoInput{Repo: "no-remote/local/app"}, Branch: "main"})
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeNoRemote {
 		t.Fatalf("err = %v, want code %q", err, CodeNoRemote)
@@ -101,7 +101,7 @@ func TestPullWorksNoOrigin(t *testing.T) {
 	gitOut(t, dir, "commit", "-m", "host change")
 
 	out, err := callTool(t, pullTool(d, "writer"), PullInput{
-		repoInput: repoInput{Repo: "local/app"},
+		repoInput: repoInput{Repo: "no-remote/local/app"},
 		Branch:    "main",
 		BaseSHA:   base,
 	})
@@ -137,8 +137,8 @@ func TestListReposHasOrigin(t *testing.T) {
 	if out.Repos[0].HasOrigin {
 		t.Errorf("no-origin repo advertised has_origin=true: %+v", out.Repos[0])
 	}
-	if out.Repos[0].ID != "local/app" {
-		t.Errorf("repo ID = %q, want fallback relative path local/app", out.Repos[0].ID)
+	if out.Repos[0].ID != "no-remote/local/app" {
+		t.Errorf("repo ID = %q, want no-remote/local/app (fallback qualifier + relative path)", out.Repos[0].ID)
 	}
 	if out.Repos[0].DefaultBranch != "main" {
 		t.Errorf("default_branch = %q, want main", out.Repos[0].DefaultBranch)
@@ -160,7 +160,7 @@ func TestListReposDefaultBranchUnborn(t *testing.T) {
 		t.Fatalf("test setup: symbolic-ref = %q, want trunk", want)
 	}
 	d := newScannedDeps(t, root, []acl.TokenConfig{
-		{ID: "writer", Repos: map[string]string{"local/empty": "read+commit+push"}},
+		{ID: "writer", Repos: map[string]string{"no-remote/local/empty": "read+commit+push"}},
 	})
 	out, err := callTool(t, listRepos(d, "writer"), ListReposInput{})
 	if err != nil {

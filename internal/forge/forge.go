@@ -422,7 +422,7 @@ func (e *Executor) preflight(ctx context.Context, repo repos.Repo, cli CLI) erro
 }
 
 // Run executes one forge CLI command targeting repo. The repo selector
-// (-R <repo ID>, appended so it works as either a persistent or subcommand
+// (-R <repo slug>, appended so it works as either a persistent or subcommand
 // flag on both CLIs) and the host (GH_HOST / GITLAB_HOST) are derived from
 // the clone's origin host-side; clients never supply forge coordinates.
 // The auth preflight runs first (cached per CLI+host).
@@ -430,9 +430,12 @@ func (e *Executor) Run(ctx context.Context, repo repos.Repo, cli CLI, args ...st
 	if err := e.preflight(ctx, repo, cli); err != nil {
 		return gitx.Result{}, err
 	}
+	if repo.Slug == "" {
+		return gitx.Result{}, &gitx.Error{Code: CodeError, Message: "repo has no origin slug; forge commands need a parseable origin"}
+	}
 	full := make([]string, 0, len(args)+2)
 	full = append(full, args...)
-	full = append(full, "-R", repo.ID)
+	full = append(full, "-R", repo.Slug)
 	return e.runRaw(ctx, repo, cli, full...)
 }
 

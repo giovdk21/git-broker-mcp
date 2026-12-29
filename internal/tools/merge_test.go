@@ -58,7 +58,7 @@ func glabFakeRepo(t *testing.T, root string) string {
 
 func forgeTokens() []acl.TokenConfig {
 	grants := func(tier string) map[string]string {
-		return map[string]string{"org/app": tier, "group/sub/repo": tier, "local/app": tier}
+		return map[string]string{"github.com/org/app": tier, "gitlab.com/group/sub/repo": tier, "no-remote/local/app": tier}
 	}
 	return []acl.TokenConfig{
 		{ID: "reader", Repos: grants("read")},
@@ -132,7 +132,7 @@ func TestForgeToolValidation(t *testing.T) {
 	root := t.TempDir()
 	dir := ghFakeRepo(t, root)
 	d, _ := newForgeDeps(t, root)
-	repo := repoInput{Repo: "org/app"}
+	repo := repoInput{Repo: "github.com/org/app"}
 
 	cases := []struct {
 		name string
@@ -199,22 +199,22 @@ func TestForgeRoutingErrors(t *testing.T) {
 
 	// create_pr on a GitLab repo points at create_mr (and vice versa).
 	_, err := callTool(t, createForge(d, repos.ForgeGitHub, "create_pr", "create_mr"),
-		CreatePRInput{repoInput: repoInput{Repo: "group/sub/repo"}, Title: "t", SourceBranch: "a", TargetBranch: "b"})
+		CreatePRInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Title: "t", SourceBranch: "a", TargetBranch: "b"})
 	wantCode(t, err, CodeInvalidArg)
 	if !strings.Contains(err.Error(), "create_mr") {
 		t.Errorf("error %q should point at create_mr", err)
 	}
 	_, err = callTool(t, createForge(d, repos.ForgeGitLab, "create_mr", "create_pr"),
-		CreatePRInput{repoInput: repoInput{Repo: "org/app"}, Title: "t", SourceBranch: "a", TargetBranch: "b"})
+		CreatePRInput{repoInput: repoInput{Repo: "github.com/org/app"}, Title: "t", SourceBranch: "a", TargetBranch: "b"})
 	wantCode(t, err, CodeInvalidArg)
 	if !strings.Contains(err.Error(), "create_pr") {
 		t.Errorf("error %q should point at create_pr", err)
 	}
 
 	// Git-only repos are refused with forge_not_supported.
-	_, err = callTool(t, prStatusTool(d, "merger"), PRStatusInput{repoInput: repoInput{Repo: "local/app"}, Number: 5})
+	_, err = callTool(t, prStatusTool(d, "merger"), PRStatusInput{repoInput: repoInput{Repo: "no-remote/local/app"}, Number: 5})
 	wantCode(t, err, forge.CodeUnsupported)
-	_, err = callTool(t, ciStatusTool(d, "reader"), CIStatusInput{repoInput: repoInput{Repo: "local/app"}, Number: 5})
+	_, err = callTool(t, ciStatusTool(d, "reader"), CIStatusInput{repoInput: repoInput{Repo: "no-remote/local/app"}, Number: 5})
 	wantCode(t, err, forge.CodeUnsupported)
 }
 
@@ -222,7 +222,7 @@ func TestForgeToolACL(t *testing.T) {
 	root := t.TempDir()
 	dir := ghFakeRepo(t, root)
 	d, _ := newForgeDeps(t, root)
-	repo := repoInput{Repo: "org/app"}
+	repo := repoInput{Repo: "github.com/org/app"}
 
 	// read token cannot run merge-tier tools.
 	_, err := callTool(t, withGuard(d, "reader", "create_pr", acl.TierMerge,
@@ -277,7 +277,7 @@ func TestCreatePRGitHub(t *testing.T) {
 
 	fakecli.WriteResp(t, dir, 1, "https://github.com/org/app/pull/42\n", "", 0)
 	out, err := callTool(t, createForge(d, repos.ForgeGitHub, "create_pr", "create_mr"),
-		CreatePRInput{repoInput: repoInput{Repo: "org/app"}, Title: "Add x", Body: "body text", SourceBranch: "feature/x", TargetBranch: "main"})
+		CreatePRInput{repoInput: repoInput{Repo: "github.com/org/app"}, Title: "Add x", Body: "body text", SourceBranch: "feature/x", TargetBranch: "main"})
 	if err != nil {
 		t.Fatalf("create_pr: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestCreateMRGitLab(t *testing.T) {
 
 	fakecli.WriteResp(t, dir, 1, "https://gitlab.com/group/sub/repo/-/merge_requests/7\n", "", 0)
 	out, err := callTool(t, createForge(d, repos.ForgeGitLab, "create_mr", "create_pr"),
-		CreatePRInput{repoInput: repoInput{Repo: "group/sub/repo"}, Title: "Add y", Body: "body text", SourceBranch: "feature/y", TargetBranch: "main"})
+		CreatePRInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Title: "Add y", Body: "body text", SourceBranch: "feature/y", TargetBranch: "main"})
 	if err != nil {
 		t.Fatalf("create_mr: %v", err)
 	}
@@ -326,7 +326,7 @@ func TestCreateMRGitLabMultilineOutput(t *testing.T) {
 	// glab may print the URL among other lines; the broker scans for it.
 	fakecli.WriteResp(t, dir, 1, "Creating merge request for feature/y into main\nhttps://gitlab.com/group/sub/repo/-/merge_requests/8\n", "", 0)
 	out, err := callTool(t, createForge(d, repos.ForgeGitLab, "create_mr", "create_pr"),
-		CreatePRInput{repoInput: repoInput{Repo: "group/sub/repo"}, Title: "Add y", SourceBranch: "feature/y", TargetBranch: "main"})
+		CreatePRInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Title: "Add y", SourceBranch: "feature/y", TargetBranch: "main"})
 	if err != nil {
 		t.Fatalf("create_mr: %v", err)
 	}
@@ -345,7 +345,7 @@ func TestCreatePRNoBody(t *testing.T) {
 
 	fakecli.WriteResp(t, dir, 1, "https://github.com/org/app/pull/43\n", "", 0)
 	out, err := callTool(t, createForge(d, repos.ForgeGitHub, "create_pr", "create_mr"),
-		CreatePRInput{repoInput: repoInput{Repo: "org/app"}, Title: "Add x", SourceBranch: "feature/x", TargetBranch: "main"})
+		CreatePRInput{repoInput: repoInput{Repo: "github.com/org/app"}, Title: "Add x", SourceBranch: "feature/x", TargetBranch: "main"})
 	if err != nil {
 		t.Fatalf("create_pr: %v", err)
 	}
@@ -369,7 +369,7 @@ func TestUpdatePRGitHub(t *testing.T) {
 	fakecli.WriteResp(t, dir, 1, "", "", 0)
 	fakecli.WriteResp(t, dir, 2, "", "", 0)
 	out, err := callTool(t, updatePRTool(d, "merger"),
-		UpdatePRInput{repoInput: repoInput{Repo: "org/app"}, Number: 5, Title: "New title", State: "closed"})
+		UpdatePRInput{repoInput: repoInput{Repo: "github.com/org/app"}, Number: 5, Title: "New title", State: "closed"})
 	if err != nil {
 		t.Fatalf("update_pr: %v", err)
 	}
@@ -402,7 +402,7 @@ func TestPRStatusGitHub(t *testing.T) {
 			{"name": "deploy", "status": "IN_PROGRESS", "conclusion": ""}
 		]
 	}`, "", 0)
-	out, err := callTool(t, prStatusTool(d, "merger"), PRStatusInput{repoInput: repoInput{Repo: "org/app"}, Number: 5})
+	out, err := callTool(t, prStatusTool(d, "merger"), PRStatusInput{repoInput: repoInput{Repo: "github.com/org/app"}, Number: 5})
 	if err != nil {
 		t.Fatalf("pr_status: %v", err)
 	}
@@ -432,7 +432,7 @@ func TestPRStatusGitLab(t *testing.T) {
 		"detailed_merge_status": "mergeable",
 		"head_pipeline": {"status": "failed"}
 	}`, "", 0)
-	out, err := callTool(t, prStatusTool(d, "merger"), PRStatusInput{repoInput: repoInput{Repo: "group/sub/repo"}, Number: 7})
+	out, err := callTool(t, prStatusTool(d, "merger"), PRStatusInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Number: 7})
 	if err != nil {
 		t.Fatalf("pr_status: %v", err)
 	}
@@ -454,7 +454,7 @@ func TestApprovePRArgv(t *testing.T) {
 	d, _ := newForgeDeps(t, root)
 
 	fakecli.WriteResp(t, ghDir, 1, "", "", 0)
-	if _, err := callTool(t, approvePRTool(d, "merger"), ApprovePRInput{repoInput: repoInput{Repo: "org/app"}, Number: 5}); err != nil {
+	if _, err := callTool(t, approvePRTool(d, "merger"), ApprovePRInput{repoInput: repoInput{Repo: "github.com/org/app"}, Number: 5}); err != nil {
 		t.Fatalf("approve gh: %v", err)
 	}
 	if got := callArgv(t, ghDir, 1); got != "pr review 5 --approve -R org/app" {
@@ -462,7 +462,7 @@ func TestApprovePRArgv(t *testing.T) {
 	}
 
 	fakecli.WriteResp(t, glabDir, 1, "", "", 0)
-	if _, err := callTool(t, approvePRTool(d, "merger"), ApprovePRInput{repoInput: repoInput{Repo: "group/sub/repo"}, Number: 7}); err != nil {
+	if _, err := callTool(t, approvePRTool(d, "merger"), ApprovePRInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Number: 7}); err != nil {
 		t.Fatalf("approve glab: %v", err)
 	}
 	if got := callArgv(t, glabDir, 1); got != "mr approve 7 -R group/sub/repo" {
@@ -480,7 +480,7 @@ func TestMergePRArgvAndDefaults(t *testing.T) {
 	d.DefaultMergeMethod = "squash"
 	d.DefaultMergeDeleteBranch = true
 	fakecli.WriteResp(t, ghDir, 1, "", "", 0)
-	out, err := callTool(t, mergePRTool(d, "merger"), MergePRInput{repoInput: repoInput{Repo: "org/app"}, Number: 5})
+	out, err := callTool(t, mergePRTool(d, "merger"), MergePRInput{repoInput: repoInput{Repo: "github.com/org/app"}, Number: 5})
 	if err != nil {
 		t.Fatalf("merge gh: %v", err)
 	}
@@ -494,7 +494,7 @@ func TestMergePRArgvAndDefaults(t *testing.T) {
 	// Input overrides the config defaults (explicit false wins over true).
 	no := false
 	fakecli.WriteResp(t, ghDir, 2, "", "", 0)
-	out, err = callTool(t, mergePRTool(d, "merger"), MergePRInput{repoInput: repoInput{Repo: "org/app"}, Number: 5, Method: "rebase", DeleteBranch: &no})
+	out, err = callTool(t, mergePRTool(d, "merger"), MergePRInput{repoInput: repoInput{Repo: "github.com/org/app"}, Number: 5, Method: "rebase", DeleteBranch: &no})
 	if err != nil {
 		t.Fatalf("merge gh override: %v", err)
 	}
@@ -509,7 +509,7 @@ func TestMergePRArgvAndDefaults(t *testing.T) {
 	d.DefaultMergeMethod = "merge"
 	d.DefaultMergeDeleteBranch = false
 	fakecli.WriteResp(t, glabDir, 1, "", "", 0)
-	if _, err := callTool(t, mergePRTool(d, "merger"), MergePRInput{repoInput: repoInput{Repo: "group/sub/repo"}, Number: 7}); err != nil {
+	if _, err := callTool(t, mergePRTool(d, "merger"), MergePRInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Number: 7}); err != nil {
 		t.Fatalf("merge glab: %v", err)
 	}
 	if got := callArgv(t, glabDir, 1); got != "mr merge 7 --yes --auto-merge=false -R group/sub/repo" {
@@ -518,7 +518,7 @@ func TestMergePRArgvAndDefaults(t *testing.T) {
 
 	yes := true
 	fakecli.WriteResp(t, glabDir, 2, "", "", 0)
-	if _, err := callTool(t, mergePRTool(d, "merger"), MergePRInput{repoInput: repoInput{Repo: "group/sub/repo"}, Number: 7, Method: "squash", DeleteBranch: &yes}); err != nil {
+	if _, err := callTool(t, mergePRTool(d, "merger"), MergePRInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Number: 7, Method: "squash", DeleteBranch: &yes}); err != nil {
 		t.Fatalf("merge glab override: %v", err)
 	}
 	if got := callArgv(t, glabDir, 2); got != "mr merge 7 --yes --auto-merge=false --squash --remove-source-branch -R group/sub/repo" {
@@ -533,7 +533,7 @@ func TestAddPRCommentArgv(t *testing.T) {
 	d, _ := newForgeDeps(t, root)
 
 	fakecli.WriteResp(t, ghDir, 1, "", "", 0)
-	if _, err := callTool(t, addPRCommentTool(d, "writer"), AddPRCommentInput{repoInput: repoInput{Repo: "org/app"}, Number: 5, Body: "hello"}); err != nil {
+	if _, err := callTool(t, addPRCommentTool(d, "writer"), AddPRCommentInput{repoInput: repoInput{Repo: "github.com/org/app"}, Number: 5, Body: "hello"}); err != nil {
 		t.Fatalf("comment gh: %v", err)
 	}
 	if got := callArgv(t, ghDir, 1); got != "pr comment 5 --body hello -R org/app" {
@@ -541,7 +541,7 @@ func TestAddPRCommentArgv(t *testing.T) {
 	}
 
 	fakecli.WriteResp(t, glabDir, 1, "", "", 0)
-	if _, err := callTool(t, addPRCommentTool(d, "writer"), AddPRCommentInput{repoInput: repoInput{Repo: "group/sub/repo"}, Number: 7, Body: "hello"}); err != nil {
+	if _, err := callTool(t, addPRCommentTool(d, "writer"), AddPRCommentInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Number: 7, Body: "hello"}); err != nil {
 		t.Fatalf("comment glab: %v", err)
 	}
 	if got := callArgv(t, glabDir, 1); got != "mr note 7 -m hello -R group/sub/repo" {
@@ -560,7 +560,7 @@ func TestListPRsGitHub(t *testing.T) {
 		{"number": 6, "title": "Add y", "state": "OPEN", "url": "https://github.com/org/app/pull/6",
 		 "isDraft": true, "headRefName": "feature/y", "baseRefName": "main", "updatedAt": "2025-01-02T00:00:00Z"}
 	]`, "", 0)
-	out, err := callTool(t, listPRsTool(d, "reader"), ListPRsInput{repoInput: repoInput{Repo: "org/app"}})
+	out, err := callTool(t, listPRsTool(d, "reader"), ListPRsInput{repoInput: repoInput{Repo: "github.com/org/app"}})
 	if err != nil {
 		t.Fatalf("list_prs: %v", err)
 	}
@@ -581,7 +581,7 @@ func TestListPRsGitHubBranchFilter(t *testing.T) {
 	d, _ := newForgeDeps(t, root)
 
 	fakecli.WriteResp(t, dir, 1, `[]`, "", 0)
-	if _, err := callTool(t, listPRsTool(d, "reader"), ListPRsInput{repoInput: repoInput{Repo: "org/app"}, Branch: "feature/x"}); err != nil {
+	if _, err := callTool(t, listPRsTool(d, "reader"), ListPRsInput{repoInput: repoInput{Repo: "github.com/org/app"}, Branch: "feature/x"}); err != nil {
 		t.Fatalf("list_prs: %v", err)
 	}
 	if got := callArgv(t, dir, 1); !strings.Contains(got, "--head feature/x") {
@@ -598,7 +598,7 @@ func TestListPRsGitLab(t *testing.T) {
 		{"iid": 7, "title": "Add y", "state": "opened", "web_url": "https://gitlab.com/group/sub/repo/-/merge_requests/7",
 		 "draft": false, "source_branch": "feature/y", "target_branch": "main", "updated_at": "2025-01-01T00:00:00Z"}
 	]`, "", 0)
-	out, err := callTool(t, listPRsTool(d, "reader"), ListPRsInput{repoInput: repoInput{Repo: "group/sub/repo"}})
+	out, err := callTool(t, listPRsTool(d, "reader"), ListPRsInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}})
 	if err != nil {
 		t.Fatalf("list_prs: %v", err)
 	}
@@ -626,7 +626,7 @@ func TestCIStatusGitHub(t *testing.T) {
 		{"context":"ci/circle","state":"success","target_url":"https://circleci.com/x","description":""}
 	]}`, "", 0)
 
-	out, err := callTool(t, ciStatusTool(d, "reader"), CIStatusInput{repoInput: repoInput{Repo: "org/app"}, Number: 5})
+	out, err := callTool(t, ciStatusTool(d, "reader"), CIStatusInput{repoInput: repoInput{Repo: "github.com/org/app"}, Number: 5})
 	if err != nil {
 		t.Fatalf("ci_status: %v", err)
 	}
@@ -662,7 +662,7 @@ func TestCIStatusGitLab(t *testing.T) {
 		{"name":"test","status":"failed","web_url":"https://gitlab.com/group/sub/repo/-/jobs/2"}
 	]`, "", 0)
 
-	out, err := callTool(t, ciStatusTool(d, "reader"), CIStatusInput{repoInput: repoInput{Repo: "group/sub/repo"}, Number: 7})
+	out, err := callTool(t, ciStatusTool(d, "reader"), CIStatusInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Number: 7})
 	if err != nil {
 		t.Fatalf("ci_status: %v", err)
 	}
@@ -690,7 +690,7 @@ func TestCIStatusRef(t *testing.T) {
 		{"context":"ci/circle","state":"pending","target_url":"https://circleci.com/x","description":""}
 	]}`, "", 0)
 
-	out, err := callTool(t, ciStatusTool(d, "reader"), CIStatusInput{repoInput: repoInput{Repo: "org/app"}, Ref: "main"})
+	out, err := callTool(t, ciStatusTool(d, "reader"), CIStatusInput{repoInput: repoInput{Repo: "github.com/org/app"}, Ref: "main"})
 	if err != nil {
 		t.Fatalf("ci_status: %v", err)
 	}
@@ -716,7 +716,7 @@ func TestPRCommentsGitHub(t *testing.T) {
 		 "comments": {"nodes": [{"body": "nit here", "createdAt": "2025-01-03T00:00:00Z", "url": "https://x", "author": {"login": "bob"}}]}}
 	]}}}}}`, "", 0)
 
-	out, err := callTool(t, prCommentsTool(d, "reader"), PRCommentsInput{repoInput: repoInput{Repo: "org/app"}, Number: 5})
+	out, err := callTool(t, prCommentsTool(d, "reader"), PRCommentsInput{repoInput: repoInput{Repo: "github.com/org/app"}, Number: 5})
 	if err != nil {
 		t.Fatalf("pr_comments: %v", err)
 	}
@@ -756,7 +756,7 @@ func TestPRCommentsGitLab(t *testing.T) {
 		]}
 	]`, "", 0)
 
-	out, err := callTool(t, prCommentsTool(d, "reader"), PRCommentsInput{repoInput: repoInput{Repo: "group/sub/repo"}, Number: 7})
+	out, err := callTool(t, prCommentsTool(d, "reader"), PRCommentsInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Number: 7})
 	if err != nil {
 		t.Fatalf("pr_comments: %v", err)
 	}
@@ -781,7 +781,7 @@ func TestPRCommentsBodyCap(t *testing.T) {
 	fakecli.WriteResp(t, dir, 1, `{"comments":[{"author":{"login":"alice"},"body":"`+bigBody+`","createdAt":"2025-01-01T00:00:00Z"}],"reviews":[]}`, "", 0)
 	fakecli.WriteResp(t, dir, 2, `{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}`, "", 0)
 
-	out, err := callTool(t, prCommentsTool(d, "reader"), PRCommentsInput{repoInput: repoInput{Repo: "org/app"}, Number: 5})
+	out, err := callTool(t, prCommentsTool(d, "reader"), PRCommentsInput{repoInput: repoInput{Repo: "github.com/org/app"}, Number: 5})
 	if err != nil {
 		t.Fatalf("pr_comments: %v", err)
 	}
@@ -817,7 +817,7 @@ func TestForgeDeniedPropagates(t *testing.T) {
 	// The host credential lacks the scope on the forge side (broker ACL
 	// passed): the tool must surface forge_denied, not a generic error.
 	fakecli.WriteResp(t, dir, 1, "", "HTTP 403: Resource not accessible by integration", 1)
-	_, err := callTool(t, prStatusTool(d, "merger"), PRStatusInput{repoInput: repoInput{Repo: "org/app"}, Number: 5})
+	_, err := callTool(t, prStatusTool(d, "merger"), PRStatusInput{repoInput: repoInput{Repo: "github.com/org/app"}, Number: 5})
 	wantCode(t, err, forge.CodeDenied)
 }
 
@@ -835,7 +835,7 @@ func TestForgeAuditParams(t *testing.T) {
 			return d.forgeParams(in.Repo, map[string]any{"number": in.Number})
 		},
 		prStatusTool(d, "merger")),
-		PRStatusInput{repoInput: repoInput{Repo: "org/app"}, Number: 5})
+		PRStatusInput{repoInput: repoInput{Repo: "github.com/org/app"}, Number: 5})
 	if err != nil {
 		t.Fatalf("pr_status: %v", err)
 	}

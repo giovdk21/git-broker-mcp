@@ -51,7 +51,7 @@ func TestSHA256RepoLoop(t *testing.T) {
 
 	// status: HEAD sha is 64-hex, tree clean.
 	st, res := callReadTool[tools.StatusOutput](t, cs, "status", map[string]any{
-		"repo": "org/app",
+		"repo": "no-remote/org/app",
 	})
 	if res.IsError {
 		t.Fatalf("status error: %s", res.Content)
@@ -63,7 +63,7 @@ func TestSHA256RepoLoop(t *testing.T) {
 
 	// log: commit shas are 64-hex.
 	lg, res := callReadTool[tools.LogOutput](t, cs, "log", map[string]any{
-		"repo": "org/app",
+		"repo": "no-remote/org/app",
 	})
 	if res.IsError {
 		t.Fatalf("log error: %s", res.Content)
@@ -77,7 +77,7 @@ func TestSHA256RepoLoop(t *testing.T) {
 
 	// create_branch.
 	cb, res := callReadTool[tools.CreateBranchOutput](t, cs, "create_branch", map[string]any{
-		"repo": "org/app", "branch": "feature/sha256",
+		"repo": "no-remote/org/app", "branch": "feature/sha256",
 	})
 	if res.IsError {
 		t.Fatalf("create_branch error: %s", res.Content)
@@ -111,7 +111,7 @@ func TestSHA256RepoLoop(t *testing.T) {
 
 	// apply_commits step 1: metadata only → upload_required.
 	req1, res := callReadTool[tools.ApplyCommitsOutput](t, cs, "apply_commits", map[string]any{
-		"repo": "org/app", "branch": "feature/sha256", "base_sha": f.baseSHA, "commits": commitsMeta,
+		"repo": "no-remote/org/app", "branch": "feature/sha256", "base_sha": f.baseSHA, "commits": commitsMeta,
 	})
 	if res.IsError {
 		t.Fatalf("apply_commits metadata error: %s", res.Content)
@@ -128,7 +128,7 @@ func TestSHA256RepoLoop(t *testing.T) {
 
 	// apply_commits step 2: retry with request_state.
 	applied, res := callReadTool[tools.ApplyCommitsOutput](t, cs, "apply_commits", map[string]any{
-		"repo": "org/app", "request_state": req1.RequestState,
+		"repo": "no-remote/org/app", "request_state": req1.RequestState,
 	})
 	if res.IsError {
 		t.Fatalf("apply_commits retry error: %s", res.Content)
@@ -154,7 +154,7 @@ func TestSHA256RepoLoop(t *testing.T) {
 
 	// verify: match on tree sha + clean flags.
 	verify, res := callReadTool[tools.VerifyOutput](t, cs, "verify", map[string]any{
-		"repo": "org/app", "branch": "feature/sha256", "head_tree_sha": clientTree, "dirty": false,
+		"repo": "no-remote/org/app", "branch": "feature/sha256", "head_tree_sha": clientTree, "dirty": false,
 	})
 	if res.IsError {
 		t.Fatalf("verify error: %s", res.Content)
@@ -167,7 +167,7 @@ func TestSHA256RepoLoop(t *testing.T) {
 
 	// diff between the base and the new tip: one modified file.
 	df, res := callReadTool[tools.DiffOutput](t, cs, "diff", map[string]any{
-		"repo": "org/app", "base_ref": f.baseSHA, "target_ref": applied.HeadSHA,
+		"repo": "no-remote/org/app", "base_ref": f.baseSHA, "target_ref": applied.HeadSHA,
 	})
 	if res.IsError {
 		t.Fatalf("diff error: %s", res.Content)
@@ -178,7 +178,7 @@ func TestSHA256RepoLoop(t *testing.T) {
 
 	// show_file at the new tip: 64-hex blob sha, correct size/lines.
 	sf, res := callReadTool[tools.ShowFileOutput](t, cs, "show_file", map[string]any{
-		"repo": "org/app", "ref": "feature/sha256", "path": "file.txt",
+		"repo": "no-remote/org/app", "ref": "feature/sha256", "path": "file.txt",
 	})
 	if res.IsError {
 		t.Fatalf("show_file error: %s", res.Content)
@@ -190,7 +190,7 @@ func TestSHA256RepoLoop(t *testing.T) {
 
 	// push (feature/* is allowed for the writer token).
 	pushed, res := callReadTool[tools.PushOutput](t, cs, "push", map[string]any{
-		"repo": "org/app", "branch": "feature/sha256",
+		"repo": "no-remote/org/app", "branch": "feature/sha256",
 	})
 	if res.IsError {
 		t.Fatalf("push error: %s", res.Content)
@@ -214,7 +214,7 @@ func TestSHA256RepoLoop(t *testing.T) {
 	gitOutW(t, f.host, "commit", "-qm", "host work")
 
 	pull, res := callReadTool[tools.PullOutput](t, cs, "pull", map[string]any{
-		"repo": "org/app", "branch": "feature/sha256", "base_sha": applied.HeadSHA,
+		"repo": "no-remote/org/app", "branch": "feature/sha256", "base_sha": applied.HeadSHA,
 	})
 	if res.IsError {
 		t.Fatalf("pull error: %s", res.Content)
@@ -247,7 +247,7 @@ func TestSHA256RepoLoop(t *testing.T) {
 
 	// switch_branch back to main.
 	sw, res := callReadTool[tools.SwitchBranchOutput](t, cs, "switch_branch", map[string]any{
-		"repo": "org/app", "branch": "main",
+		"repo": "no-remote/org/app", "branch": "main",
 	})
 	if res.IsError {
 		t.Fatalf("switch_branch error: %s", res.Content)

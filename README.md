@@ -251,7 +251,7 @@ a client clone whose content matches the host branch tip:
 ```sh
 # create a throwaway branch on the host first, then:
 python docs/reference-harness.py --url http://127.0.0.1:8765 \
-    --secret <writer-token-secret> --repo org/app \
+    --secret <writer-token-secret> --repo github.com/org/app \
     --workdir /path/to/client-clone --branch harness-smoke
 # afterwards, delete the harness-smoke branch on the host
 ```
@@ -347,15 +347,17 @@ The config file is JSON. Minimal example:
   "tokens": {
     "my-agent": {
       "secret": "<random, at least 16 chars>",
-      "repos": { "org/app": "read" }
+      "repos": { "github.com/org/app": "read" }
     }
   },
   "audit": { "path": "C:/Users/me/broker-audit.jsonl" }
 }
 ```
 
-Repo identity (`org/app`) and forge (github/gitlab/none) are derived from each
-clone's `origin` URL. The full field reference — every field with its default,
+Repo identity (`host/slug`, e.g. `github.com/org/app`; `no-remote/<path>` for
+repos without a parseable origin) and forge (github/gitlab/none) are derived
+from each clone's `origin` URL. The full field reference — every field with
+its default,
 including the optional `git.*` and `forge.*` tuning sections — lives in
 [docs/configuration.md](docs/configuration.md). The config editor manages
 every field except `forge_overrides` and `forge.*_config_dir`, which it

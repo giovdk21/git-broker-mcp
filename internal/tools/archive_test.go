@@ -317,7 +317,7 @@ func TestExtractArchiveEmptyAndCorrupt(t *testing.T) {
 }
 
 // newArchiveDeps builds a Deps over a scan root with one REAL empty git
-// repo (unborn main, no commits, no origin; repo ID "local/app"), a data
+// repo (unborn main, no commits, no origin; repo ID "no-remote/local/app"), a data
 // plane, and the host identity set for commits.
 func newArchiveDeps(t *testing.T) (*Deps, *dpEnv, string, *strings.Builder) {
 	t.Helper()
@@ -330,8 +330,8 @@ func newArchiveDeps(t *testing.T) (*Deps, *dpEnv, string, *strings.Builder) {
 	gitOut(t, dir, "config", "user.name", "Test User")
 	gitOut(t, dir, "config", "user.email", "test@example.com")
 	d := newScannedDeps(t, root, []acl.TokenConfig{
-		{ID: "writer", Repos: map[string]string{"local/app": "read+commit"}},
-		{ID: "reader", Repos: map[string]string{"local/app": "read"}},
+		{ID: "writer", Repos: map[string]string{"no-remote/local/app": "read+commit"}},
+		{ID: "reader", Repos: map[string]string{"no-remote/local/app": "read"}},
 	})
 	auditBuf := &strings.Builder{}
 	auditLog := audit.New(auditBuf, "Test Broker <test@host.local>")
@@ -349,7 +349,7 @@ func importArchive(t *testing.T, d *Deps, dp *dpEnv, archive []byte, branch, mes
 	t.Helper()
 	sum := sha256.Sum256(archive)
 	meta, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
-		repoInput:     repoInput{Repo: "local/app"},
+		repoInput:     repoInput{Repo: "no-remote/local/app"},
 		Branch:        branch,
 		Message:       message,
 		AllowNonempty: allowNonempty,
@@ -369,7 +369,7 @@ func importArchive(t *testing.T, d *Deps, dp *dpEnv, archive []byte, branch, mes
 	}
 	res.Body.Close()
 	out, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
-		repoInput:    repoInput{Repo: "local/app"},
+		repoInput:    repoInput{Repo: "no-remote/local/app"},
 		RequestState: meta.RequestState,
 	})
 	if err != nil {
@@ -432,7 +432,7 @@ func TestBootstrapImportNonEmptyRefused(t *testing.T) {
 	archive := buildTarGz(t, []tarEntry{{name: "new.txt", body: "new\n", mode: 0o644}})
 	sum := sha256.Sum256(archive)
 	meta, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
-		repoInput: repoInput{Repo: "local/app"},
+		repoInput: repoInput{Repo: "no-remote/local/app"},
 		Branch:    "main", Message: "import",
 		Archive: dataplane.PatchMeta{Name: "t.tar.gz", Size: int64(len(archive)), SHA256: hex.EncodeToString(sum[:])},
 	})
@@ -445,7 +445,7 @@ func TestBootstrapImportNonEmptyRefused(t *testing.T) {
 		t.Fatalf("PUT status = %d", res.StatusCode)
 	}
 	_, err = callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
-		repoInput: repoInput{Repo: "local/app"}, RequestState: meta.RequestState,
+		repoInput: repoInput{Repo: "no-remote/local/app"}, RequestState: meta.RequestState,
 	})
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
@@ -509,7 +509,7 @@ func TestBootstrapImportBadArchiveLeavesHostUntouched(t *testing.T) {
 	})
 	sum := sha256.Sum256(archive)
 	meta, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
-		repoInput: repoInput{Repo: "local/app"},
+		repoInput: repoInput{Repo: "no-remote/local/app"},
 		Branch:    "main", Message: "import", AllowNonempty: true,
 		Archive: dataplane.PatchMeta{Name: "t.tar.gz", Size: int64(len(archive)), SHA256: hex.EncodeToString(sum[:])},
 	})
@@ -522,7 +522,7 @@ func TestBootstrapImportBadArchiveLeavesHostUntouched(t *testing.T) {
 		t.Fatalf("PUT status = %d", res.StatusCode)
 	}
 	if _, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
-		repoInput: repoInput{Repo: "local/app"}, RequestState: meta.RequestState,
+		repoInput: repoInput{Repo: "no-remote/local/app"}, RequestState: meta.RequestState,
 	}); err == nil {
 		t.Fatal("expected extraction failure for traversal entry")
 	}
@@ -577,7 +577,7 @@ func TestBootstrapImportMetadataValidation(t *testing.T) {
 		return err
 	}
 	base := BootstrapImportInput{
-		repoInput: repoInput{Repo: "local/app"},
+		repoInput: repoInput{Repo: "no-remote/local/app"},
 		Branch:    "main", Message: "msg",
 		Archive: dataplane.PatchMeta{Name: "t.tar.gz", Size: 100, SHA256: strings.Repeat("a", 64)},
 	}
@@ -624,7 +624,7 @@ func newRollbackArchiveDeps(t *testing.T) (*Deps, *dpEnv, string) {
 	}
 	gitOut(t, dir, "init", "-b", "main")
 	d := newScannedDeps(t, root, []acl.TokenConfig{
-		{ID: "writer", Repos: map[string]string{"local/app": "read+commit"}},
+		{ID: "writer", Repos: map[string]string{"no-remote/local/app": "read+commit"}},
 	})
 	auditLog := audit.New(&strings.Builder{}, "Test Broker <test@host.local>")
 	d.Audit = auditLog
@@ -642,7 +642,7 @@ func importArchiveExpectFailure(t *testing.T, d *Deps, dp *dpEnv, archive []byte
 	t.Helper()
 	sum := sha256.Sum256(archive)
 	meta, err := callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
-		repoInput:     repoInput{Repo: "local/app"},
+		repoInput:     repoInput{Repo: "no-remote/local/app"},
 		Branch:        branch,
 		Message:       message,
 		AllowNonempty: allowNonempty,
@@ -662,7 +662,7 @@ func importArchiveExpectFailure(t *testing.T, d *Deps, dp *dpEnv, archive []byte
 		t.Fatalf("PUT status = %d", res.StatusCode)
 	}
 	_, err = callTool(t, bootstrapImport(d, "writer"), BootstrapImportInput{
-		repoInput:    repoInput{Repo: "local/app"},
+		repoInput:    repoInput{Repo: "no-remote/local/app"},
 		RequestState: meta.RequestState,
 	})
 	if err == nil {

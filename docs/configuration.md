@@ -25,7 +25,7 @@ Minimal example:
   "tokens": {
     "my-agent": {
       "secret": "<random, at least 16 chars>",
-      "repos": { "org/app": "read" }
+      "repos": { "github.com/org/app": "read" }
     }
   },
   "audit": { "path": "C:/Users/me/broker-audit.jsonl" }
@@ -44,7 +44,7 @@ Minimal example:
 | `forge_overrides` | none | Map of lowercased origin hostname → `"github"`/`"gitlab"`/`"none"`; wins over heuristics (self-hosted forges). Not managed by the config editor |
 | `host_identity.name` / `.email` | required | Fallback git author identity for host-side commits: pinned only for fields the repo does not set locally — repo-local `user.name`/`user.email` wins (e.g. set via the `set_repo_identity` tool). The config editor prefills both from the broker HOME's `git config --global user.name` / `user.email` when creating a new config (fallback: `Host Broker <broker@host.local>`) |
 | `tokens.<id>.secret` | required | Bearer credential, ≥ 16 chars; `<id>` is the audit-log identity |
-| `tokens.<id>.repos` | required | Map of repo ID → `"read"` / `"read+commit"` / `"read+commit+push"` / `"read+commit+push+merge"`; must be non-empty |
+| `tokens.<id>.repos` | required | Map of repo ID → `"read"` / `"read+commit"` / `"read+commit+push"` / `"read+commit+push+merge"`; must be non-empty. Repo IDs are `host/slug` (e.g. `github.com/org/app`), or `no-remote/<path>` for repos without a parseable origin — use the ID exactly as `list_repos` advertises it |
 | `tokens.<id>.push.allow` | all branches | Glob list of branches a push-tier token may push **directly** (via the `push` tool; merge-tier PR lifecycle is separate — see the note below the table) |
 | `tokens.<id>.push.deny` | `["main", "master"]` | Protected branches for direct pushes; explicit `[]` protects nothing (merging a PR into a deny-listed branch is merge-tier, not a push — see the note below the table) |
 | `audit.path` | required | JSONL audit log path (parent dirs created, mode `0600`) |
@@ -81,12 +81,18 @@ bomb) from an untrusted client, so the caps are enforced from the tar header
 sizes before anything is written. One set is shared by the bootstrap archive
 upload and the clone archive download.
 
-Repo identity (`org/app`), host, and forge are derived from each discovered
-clone's `origin` URL (`internal/repos/parse.go`): URL and scp-like SSH forms
-are parsed, local paths are not; unparseable origins fall back to a
-path-derived ID with forge `none`. Duplicate repo IDs across scan roots are
-deduplicated (first root wins, warning logged), and the ACL is keyed by repo
-ID — so an ID is unique per broker.
+Repo identity, host, and forge are derived from each discovered clone's
+`origin` URL (`internal/repos/parse.go`): URL and scp-like SSH forms are
+parsed, local paths are not. The repo ID is composed as `host/slug` — the
+lowercased origin hostname plus the URL path (e.g. `github.com/org/app`,
+`gitlab.com/group/sub/repo`) — so the same path on different hosts yields
+distinct identities. Repos without a parseable origin fall back to
+`no-remote/<path under the scan root>` with forge `none`; the qualifier
+`no-remote` is reserved and an origin hosted at that hostname is refused at
+scan time. Duplicate repo IDs across scan roots are deduplicated (first root
+wins, warning logged), and the ACL is keyed by repo ID — so an ID is unique
+per broker. Clients should always use the ID exactly as `list_repos`
+advertises it.
 
 ## Manually provisioning SSH known_hosts
 

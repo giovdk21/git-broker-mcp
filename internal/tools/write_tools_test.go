@@ -20,7 +20,7 @@ import (
 
 // remoteFixture sets up root/remote.git (bare) and root/org/app (clone whose
 // origin is the bare repo's local path, so the discovered repo ID is
-// "org/app").
+// "no-remote/org/app").
 type remoteFixture struct {
 	root   string
 	remote string
@@ -55,19 +55,32 @@ func pushTokens() []acl.TokenConfig {
 	return []acl.TokenConfig{
 		{
 			ID:    "writer",
-			Repos: map[string]string{"org/app": "read+commit+push"},
+			Repos: map[string]string{"no-remote/org/app": "read+commit+push"},
 			Push:  &acl.PushConfig{Allow: []string{"feature/*"}},
 		},
 		{
 			ID:    "agent",
-			Repos: map[string]string{"org/app": "read+commit+push"},
+			Repos: map[string]string{"no-remote/org/app": "read+commit+push"},
 			Push:  &acl.PushConfig{Allow: []string{"agent/*"}},
 		},
 	}
 }
 
 func pushInput(branch string) PushInput {
-	return PushInput{repoInput: repoInput{Repo: "org/app"}, Branch: branch}
+	return PushInput{repoInput: repoInput{Repo: "no-remote/org/app"}, Branch: branch}
+}
+
+// writerTokensLocal is writerTokens (apply_test.go) for fixtures whose
+// origin is a local path, so the discovered repo ID is no-remote/org/app
+// instead of github.com/org/app.
+func writerTokensLocal() []acl.TokenConfig {
+	return []acl.TokenConfig{
+		{
+			ID:    "writer",
+			Repos: map[string]string{"no-remote/org/app": "read+commit"},
+			Push:  &acl.PushConfig{Allow: []string{"feature/*"}},
+		},
+	}
 }
 
 func TestPushAllowedBranch(t *testing.T) {
@@ -100,7 +113,7 @@ func TestPushDeniedByRules(t *testing.T) {
 	// isolates deny-list enforcement from allow-list enforcement.
 	tokens := append(pushTokens(), acl.TokenConfig{
 		ID:    "broadwriter",
-		Repos: map[string]string{"org/app": "read+commit+push"},
+		Repos: map[string]string{"no-remote/org/app": "read+commit+push"},
 		Push:  &acl.PushConfig{Allow: []string{"*"}},
 	})
 	d, _ := f.deps(t, tokens...)
@@ -197,7 +210,7 @@ func TestPushMissingBranch(t *testing.T) {
 // ---- Pull ----
 
 func pullInput(branch, base string) PullInput {
-	return PullInput{repoInput: repoInput{Repo: "org/app"}, Branch: branch, BaseSHA: base}
+	return PullInput{repoInput: repoInput{Repo: "no-remote/org/app"}, Branch: branch, BaseSHA: base}
 }
 
 func TestPullRoundTrip(t *testing.T) {
@@ -342,7 +355,7 @@ func TestSwitchBranch(t *testing.T) {
 	gitOut(t, host, "checkout", "-q", "main")
 
 	out, err := callTool(t, switchBranchTool(d, "writer"), SwitchBranchInput{
-		repoInput: repoInput{Repo: "org/app"}, Branch: "feature/sw",
+		repoInput: repoInput{Repo: "github.com/org/app"}, Branch: "feature/sw",
 	})
 	if err != nil {
 		t.Fatalf("switch_branch: %v", err)
@@ -356,7 +369,7 @@ func TestSwitchBranch(t *testing.T) {
 
 	// Missing branch.
 	_, err = callTool(t, switchBranchTool(d, "writer"), SwitchBranchInput{
-		repoInput: repoInput{Repo: "org/app"}, Branch: "feature/nope",
+		repoInput: repoInput{Repo: "github.com/org/app"}, Branch: "feature/nope",
 	})
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeNotFound {
@@ -366,7 +379,7 @@ func TestSwitchBranch(t *testing.T) {
 	// Dirty tree refusal.
 	writeFile(t, host, "dirty.txt", "dirty\n")
 	_, err = callTool(t, switchBranchTool(d, "writer"), SwitchBranchInput{
-		repoInput: repoInput{Repo: "org/app"}, Branch: "main",
+		repoInput: repoInput{Repo: "github.com/org/app"}, Branch: "main",
 	})
 	if !errors.As(err, &gerr) || gerr.Code != CodeHostDirty {
 		t.Fatalf("err = %v, want code %q", err, CodeHostDirty)
@@ -381,7 +394,7 @@ func TestCreateBranch(t *testing.T) {
 
 	mainSHA := gitOut(t, host, "rev-parse", "main")
 	out, err := callTool(t, createBranchTool(d, "writer"), CreateBranchInput{
-		repoInput: repoInput{Repo: "org/app"}, Branch: "feature/new",
+		repoInput: repoInput{Repo: "github.com/org/app"}, Branch: "feature/new",
 	})
 	if err != nil {
 		t.Fatalf("create_branch: %v", err)
@@ -395,7 +408,7 @@ func TestCreateBranch(t *testing.T) {
 
 	// Already exists.
 	_, err = callTool(t, createBranchTool(d, "writer"), CreateBranchInput{
-		repoInput: repoInput{Repo: "org/app"}, Branch: "feature/new",
+		repoInput: repoInput{Repo: "github.com/org/app"}, Branch: "feature/new",
 	})
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
@@ -405,7 +418,7 @@ func TestCreateBranch(t *testing.T) {
 	// Invalid names (including sha-like names at both hash-format lengths).
 	for _, name := range []string{"-dash", "a..b", "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222222222222222222222222222", "HEAD"} {
 		_, err = callTool(t, createBranchTool(d, "writer"), CreateBranchInput{
-			repoInput: repoInput{Repo: "org/app"}, Branch: name,
+			repoInput: repoInput{Repo: "github.com/org/app"}, Branch: name,
 		})
 		if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
 			t.Errorf("branch %q: err = %v, want code %q", name, err, CodeInvalidArg)
@@ -415,7 +428,7 @@ func TestCreateBranch(t *testing.T) {
 	// From an explicit base ref.
 	gitOut(t, host, "checkout", "-q", "main")
 	out, err = callTool(t, createBranchTool(d, "writer"), CreateBranchInput{
-		repoInput: repoInput{Repo: "org/app"}, Branch: "feature/from-ref", BaseRef: "main",
+		repoInput: repoInput{Repo: "github.com/org/app"}, Branch: "feature/from-ref", BaseRef: "main",
 	})
 	if err != nil {
 		t.Fatalf("create from ref: %v", err)
@@ -433,7 +446,7 @@ func TestCreateBranchEmptyRepo(t *testing.T) {
 
 	// On an empty repo, omitting base_ref creates the first (unborn) branch.
 	out, err := callTool(t, createBranchTool(d, "writer"), CreateBranchInput{
-		repoInput: repoInput{Repo: "org/app"}, Branch: "feature/first",
+		repoInput: repoInput{Repo: "github.com/org/app"}, Branch: "feature/first",
 	})
 	if err != nil {
 		t.Fatalf("create_branch on empty repo: %v", err)

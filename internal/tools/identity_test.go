@@ -32,10 +32,10 @@ func setRepoIdentityGuarded(d *Deps, tokenID string) mcp.ToolHandlerFor[SetRepoI
 func TestSetRepoIdentity(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t) // host clone carries local "Test User <test@example.com>"
-	d, auditBuf, _ := newWriteDeps(t, f.root, writerTokens())
+	d, auditBuf, _ := newWriteDeps(t, f.root, writerTokensLocal())
 
 	out, err := callTool(t, setRepoIdentityGuarded(d, "writer"), SetRepoIdentityInput{
-		repoInput: repoInput{Repo: "org/app"},
+		repoInput: repoInput{Repo: "no-remote/org/app"},
 		Name:      "Alice Example",
 		Email:     "alice@example.com",
 		Confirm:   true,
@@ -67,11 +67,11 @@ func TestSetRepoIdentityTierDenied(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t)
 	d, _, _ := newWriteDeps(t, f.root, []acl.TokenConfig{
-		{ID: "reader", Repos: map[string]string{"org/app": "read"}},
+		{ID: "reader", Repos: map[string]string{"no-remote/org/app": "read"}},
 	})
 
 	_, err := callTool(t, setRepoIdentityGuarded(d, "reader"), SetRepoIdentityInput{
-		repoInput: repoInput{Repo: "org/app"},
+		repoInput: repoInput{Repo: "no-remote/org/app"},
 		Name:      "Alice",
 		Email:     "alice@example.com",
 		Confirm:   true,
@@ -86,10 +86,10 @@ func TestSetRepoIdentityTierDenied(t *testing.T) {
 func TestSetRepoIdentityConfirmRequired(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t)
-	d, _, _ := newWriteDeps(t, f.root, writerTokens())
+	d, _, _ := newWriteDeps(t, f.root, writerTokensLocal())
 
 	_, err := callTool(t, setRepoIdentityTool(d, "writer"), SetRepoIdentityInput{
-		repoInput: repoInput{Repo: "org/app"},
+		repoInput: repoInput{Repo: "no-remote/org/app"},
 		Name:      "Alice",
 		Email:     "alice@example.com",
 		Confirm:   false,
@@ -107,7 +107,7 @@ func TestSetRepoIdentityConfirmRequired(t *testing.T) {
 func TestSetRepoIdentityValidation(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t)
-	d, _, _ := newWriteDeps(t, f.root, writerTokens())
+	d, _, _ := newWriteDeps(t, f.root, writerTokensLocal())
 	cfgPath := filepath.Join(f.host, ".git", "config")
 	before, err := os.ReadFile(cfgPath)
 	if err != nil {
@@ -130,7 +130,7 @@ func TestSetRepoIdentityValidation(t *testing.T) {
 	}
 	for _, c := range cases {
 		_, err := callTool(t, setRepoIdentityTool(d, "writer"), SetRepoIdentityInput{
-			repoInput: repoInput{Repo: "org/app"},
+			repoInput: repoInput{Repo: "no-remote/org/app"},
 			Name:      c.name,
 			Email:     c.email,
 			Confirm:   true,
@@ -150,7 +150,7 @@ func TestSetRepoIdentityValidation(t *testing.T) {
 func TestSetRepoIdentityRepoNotFound(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t)
-	d, _, _ := newWriteDeps(t, f.root, writerTokens())
+	d, _, _ := newWriteDeps(t, f.root, writerTokensLocal())
 	_, err := callTool(t, setRepoIdentityTool(d, "writer"), SetRepoIdentityInput{
 		repoInput: repoInput{Repo: "org/missing"},
 		Name:      "Alice",
@@ -164,9 +164,9 @@ func TestSetRepoIdentityRepoNotFound(t *testing.T) {
 // fields win, unset fields are pinned to the config host identity.
 func TestIdentityArgsResolution(t *testing.T) {
 	integrationTest(t)
-	f := newRemoteFixture(t)                           // local "Test User <test@example.com>"
-	d, _, _ := newWriteDeps(t, f.root, writerTokens()) // AuthorName "Test Broker", AuthorEmail "test@host.local"
-	repo, err := d.findRepo("org/app")
+	f := newRemoteFixture(t)                                // local "Test User <test@example.com>"
+	d, _, _ := newWriteDeps(t, f.root, writerTokensLocal()) // AuthorName "Test Broker", AuthorEmail "test@host.local"
+	repo, err := d.findRepo("no-remote/org/app")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestApplyCommitsRepoLocalIdentity(t *testing.T) {
 
 	// The user confirms a new identity; the agent sets it repo-locally.
 	_, err := callTool(t, setRepoIdentityTool(d, "writer"), SetRepoIdentityInput{
-		repoInput: repoInput{Repo: "org/app"},
+		repoInput: repoInput{Repo: "github.com/org/app"},
 		Name:      "Alice",
 		Email:     "alice@example.com",
 		Confirm:   true,
@@ -218,7 +218,7 @@ func TestApplyCommitsRepoLocalIdentity(t *testing.T) {
 	if len(shas) != 1 {
 		t.Fatalf("client shas = %v", shas)
 	}
-	out, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	out, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"second"}, [][]byte{[]byte(formatPatch(t, client, shas[0]))})
 	if err != nil {
 		t.Fatalf("apply_commits: %v", err)

@@ -26,7 +26,7 @@ import (
 func newLimitTestServer(t *testing.T) (*httptest.Server, string) {
 	t.Helper()
 	aclDB, err := acl.New([]acl.TokenConfig{
-		{ID: "reader", Repos: map[string]string{"org/app": "read"}},
+		{ID: "reader", Repos: map[string]string{"github.com/org/app": "read"}},
 	})
 	if err != nil {
 		t.Fatalf("acl.New: %v", err)
@@ -239,8 +239,8 @@ func TestAcquireApplySlotCapsConcurrency(t *testing.T) {
 func newTwoTokenServer(t *testing.T, mutate func(*Deps)) (*httptest.Server, string, string) {
 	t.Helper()
 	aclDB, err := acl.New([]acl.TokenConfig{
-		{ID: "alice", Repos: map[string]string{"org/app": "read+commit+push+merge"}},
-		{ID: "bob", Repos: map[string]string{"org/app": "read"}},
+		{ID: "alice", Repos: map[string]string{"github.com/org/app": "read+commit+push+merge"}},
+		{ID: "bob", Repos: map[string]string{"github.com/org/app": "read"}},
 	})
 	if err != nil {
 		t.Fatalf("acl.New: %v", err)

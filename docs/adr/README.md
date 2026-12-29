@@ -41,3 +41,4 @@ Conventions:
 | [0016](0016-push-rules-scope-and-merge-tier.md) | Push rules scope direct pushes; the merge tier governs PR lifecycle | accepted |
 | [0017](0017-multi-token-posture-and-rate-limiting.md) | Multi-token posture and per-token rate limiting | accepted |
 | [0018](0018-backup-snapshot-namespace-and-retention.md) | Backup snapshot namespace is broker-internal, with bounded retention | accepted |
+| [0019](0019-host-qualified-repo-ids.md) | Repo IDs are host-qualified (`host/slug`), with a reserved `no-remote` qualifier for local repos | accepted |

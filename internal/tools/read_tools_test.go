@@ -164,10 +164,10 @@ func TestStatusTool(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "org", "app")
 	initRepo(t, dir, "git@github.com:org/app.git")
-	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
+	d := newReadDeps(t, root, map[string]string{"github.com/org/app": "read"}, time.Minute)
 
 	// Clean repo.
-	out, err := callTool(t, status(d, "reader"), StatusInput{ri("org/app")})
+	out, err := callTool(t, status(d, "reader"), StatusInput{ri("github.com/org/app")})
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -187,7 +187,7 @@ func TestStatusTool(t *testing.T) {
 	// Dirty repo: modified tracked file + untracked file.
 	writeFile(t, dir, "file.txt", "hello\nworld\n")
 	writeFile(t, dir, "untracked.txt", "new\n")
-	out, err = callTool(t, status(d, "reader"), StatusInput{ri("org/app")})
+	out, err = callTool(t, status(d, "reader"), StatusInput{ri("github.com/org/app")})
 	if err != nil {
 		t.Fatalf("status: %v", err)
 	}
@@ -219,10 +219,10 @@ func TestLogTool(t *testing.T) {
 	commitAll(t, dir, "second commit")
 	writeFile(t, dir, "file.txt", "hello\nsecond\nthird\n")
 	commitAll(t, dir, "third commit")
-	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
+	d := newReadDeps(t, root, map[string]string{"github.com/org/app": "read"}, time.Minute)
 
 	// Page 1: limit 2 of 3 commits.
-	out, err := callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("org/app"), Limit: 2})
+	out, err := callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("github.com/org/app"), Limit: 2})
 	if err != nil {
 		t.Fatalf("log: %v", err)
 	}
@@ -240,7 +240,7 @@ func TestLogTool(t *testing.T) {
 	}
 
 	// Page 2.
-	out, err = callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("org/app"), Limit: 2, Offset: 2})
+	out, err = callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("github.com/org/app"), Limit: 2, Offset: 2})
 	if err != nil {
 		t.Fatalf("log page 2: %v", err)
 	}
@@ -252,7 +252,7 @@ func TestLogTool(t *testing.T) {
 	}
 
 	// Ref with ~N suffix.
-	out, err = callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("org/app"), Ref: "HEAD~2", Limit: 1})
+	out, err = callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("github.com/org/app"), Ref: "HEAD~2", Limit: 1})
 	if err != nil {
 		t.Fatalf("log HEAD~2: %v", err)
 	}
@@ -261,11 +261,11 @@ func TestLogTool(t *testing.T) {
 	}
 
 	// Option-injection ref is rejected.
-	_, err = callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("org/app"), Ref: "--all"})
+	_, err = callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("github.com/org/app"), Ref: "--all"})
 	wantCode(t, err, CodeInvalidArg)
 
 	// Limit is capped.
-	out, err = callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("org/app"), Limit: 5000})
+	out, err = callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("github.com/org/app"), Limit: 5000})
 	if err != nil {
 		t.Fatalf("log capped limit: %v", err)
 	}
@@ -279,7 +279,7 @@ func TestLogTool(t *testing.T) {
 	evil := "evil \x1eFAKESHA\x1fForged Name\x1fforged@x\x1f2026-01-02T00:00:00Z\x1fForged subject\x1e trailing"
 	writeFile(t, dir, "file.txt", "hello\nsecond\nthird\nfourth\n")
 	commitAll(t, dir, evil)
-	out, err = callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("org/app"), Limit: 10})
+	out, err = callTool(t, logTool(d, "reader"), LogInput{repoInput: ri("github.com/org/app"), Limit: 10})
 	if err != nil {
 		t.Fatalf("log with control-char subject: %v", err)
 	}
@@ -303,13 +303,13 @@ func TestDiffTool(t *testing.T) {
 	initRepo(t, dir, "git@github.com:org/app.git")
 	writeFile(t, dir, "other.txt", "other\n")
 	commitAll(t, dir, "add other")
-	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
+	d := newReadDeps(t, root, map[string]string{"github.com/org/app": "read"}, time.Minute)
 	env := newDPEnv(t, d.Audit, "reader")
 	d.DataPlane = env.store
 
 	// Working tree vs HEAD: compact numstat, no diff text.
 	writeFile(t, dir, "file.txt", "hello\nchanged\n")
-	out, err := callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("org/app"), BaseRef: "HEAD"})
+	out, err := callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("github.com/org/app"), BaseRef: "HEAD"})
 	if err != nil {
 		t.Fatalf("diff: %v", err)
 	}
@@ -325,7 +325,7 @@ func TestDiffTool(t *testing.T) {
 	}
 
 	// Between two refs: added file.
-	out, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("org/app"), BaseRef: "HEAD~1", TargetRef: "HEAD"})
+	out, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("github.com/org/app"), BaseRef: "HEAD~1", TargetRef: "HEAD"})
 	if err != nil {
 		t.Fatalf("diff refs: %v", err)
 	}
@@ -334,7 +334,7 @@ func TestDiffTool(t *testing.T) {
 	}
 
 	// Path filter limits output to that file.
-	out, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("org/app"), BaseRef: "HEAD~1", TargetRef: "HEAD", Path: "file.txt"})
+	out, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("github.com/org/app"), BaseRef: "HEAD~1", TargetRef: "HEAD", Path: "file.txt"})
 	if err != nil {
 		t.Fatalf("diff path: %v", err)
 	}
@@ -343,15 +343,15 @@ func TestDiffTool(t *testing.T) {
 	}
 
 	// target_ref without base_ref.
-	_, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("org/app"), TargetRef: "HEAD"})
+	_, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("github.com/org/app"), TargetRef: "HEAD"})
 	wantCode(t, err, CodeInvalidArg)
 
 	// Traversal path rejected.
-	_, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("org/app"), BaseRef: "HEAD", Path: "../secret"})
+	_, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("github.com/org/app"), BaseRef: "HEAD", Path: "../secret"})
 	wantCode(t, err, CodeInvalidArg)
 
 	// want_patch: full patch over a single-use download URL.
-	out, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("org/app"), BaseRef: "HEAD", WantPatch: true})
+	out, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("github.com/org/app"), BaseRef: "HEAD", WantPatch: true})
 	if err != nil {
 		t.Fatalf("diff want_patch: %v", err)
 	}
@@ -383,7 +383,7 @@ func TestDiffTool(t *testing.T) {
 	writeFile(t, dir, "big.txt", big)
 	commitAll(t, dir, "add big")
 	writeFile(t, dir, "big.txt", strings.Repeat("bbb different line\n", 40000))
-	out, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("org/app"), BaseRef: "HEAD"})
+	out, err = callTool(t, diffTool(d, "reader"), DiffInput{repoInput: ri("github.com/org/app"), BaseRef: "HEAD"})
 	if err != nil {
 		t.Fatalf("diff big: %v", err)
 	}
@@ -405,12 +405,12 @@ func TestShowFileTool(t *testing.T) {
 		t.Fatal(err)
 	}
 	commitAll(t, dir, "add nested and binary")
-	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
+	d := newReadDeps(t, root, map[string]string{"github.com/org/app": "read"}, time.Minute)
 	env := newDPEnv(t, d.Audit, "reader")
 	d.DataPlane = env.store
 
 	// Text file: metadata only, no content inline.
-	out, err := callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: "file.txt"})
+	out, err := callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("github.com/org/app"), Path: "file.txt"})
 	if err != nil {
 		t.Fatalf("show_file: %v", err)
 	}
@@ -428,7 +428,7 @@ func TestShowFileTool(t *testing.T) {
 	}
 
 	// Nested path.
-	out, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: "sub/nested.txt"})
+	out, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("github.com/org/app"), Path: "sub/nested.txt"})
 	if err != nil {
 		t.Fatalf("show nested: %v", err)
 	}
@@ -437,7 +437,7 @@ func TestShowFileTool(t *testing.T) {
 	}
 
 	// Binary file (NUL byte in the first 8000 bytes): binary flag, no lines.
-	out, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: "bin.dat"})
+	out, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("github.com/org/app"), Path: "bin.dat"})
 	if err != nil {
 		t.Fatalf("show binary: %v", err)
 	}
@@ -451,7 +451,7 @@ func TestShowFileTool(t *testing.T) {
 	big = append(big, 0x00) // NUL past the scan cap but inside the sniff window? no — past it
 	writeFile(t, dir, "big.dat", string(big))
 	commitAll(t, dir, "add big")
-	out, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: "big.dat"})
+	out, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("github.com/org/app"), Path: "big.dat"})
 	if err != nil {
 		t.Fatalf("show big: %v", err)
 	}
@@ -463,7 +463,7 @@ func TestShowFileTool(t *testing.T) {
 	}
 
 	// want_content: content over a single-use download URL.
-	out, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: "file.txt", WantContent: true})
+	out, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("github.com/org/app"), Path: "file.txt", WantContent: true})
 	if err != nil {
 		t.Fatalf("show_file want_content: %v", err)
 	}
@@ -491,21 +491,21 @@ func TestShowFileTool(t *testing.T) {
 	}
 
 	// Missing file.
-	_, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: "nope.txt"})
+	_, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("github.com/org/app"), Path: "nope.txt"})
 	wantCode(t, err, CodeNotFound)
 
 	// Directory is not a file.
-	_, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: "sub"})
+	_, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("github.com/org/app"), Path: "sub"})
 	wantCode(t, err, CodeInvalidArg)
 
 	// Path validation rejections.
 	for _, bad := range []string{"../secret", "sub/../../x", ".git/config", ".GIT/config", "/etc/passwd", `a\b`, "C:/windows/win.ini", "a:b", ""} {
-		_, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: bad})
+		_, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("github.com/org/app"), Path: bad})
 		wantCode(t, err, CodeInvalidArg)
 	}
 
 	// Ref validation.
-	_, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Ref: "--output=/tmp/x", Path: "file.txt"})
+	_, err = callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("github.com/org/app"), Ref: "--output=/tmp/x", Path: "file.txt"})
 	wantCode(t, err, CodeInvalidArg)
 }
 
@@ -519,11 +519,11 @@ func TestShowFileReadsGitmodules(t *testing.T) {
 	content := "[sub \"sub\"]\n\tpath = sub\n\turl = https://example.com/sub.git\n"
 	writeFile(t, dir, ".gitmodules", content)
 	commitAll(t, dir, "add gitmodules")
-	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
+	d := newReadDeps(t, root, map[string]string{"github.com/org/app": "read"}, time.Minute)
 	env := newDPEnv(t, d.Audit, "reader")
 	d.DataPlane = env.store
 
-	out, err := callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("org/app"), Path: ".gitmodules"})
+	out, err := callTool(t, showFile(d, "reader"), ShowFileInput{repoInput: ri("github.com/org/app"), Path: ".gitmodules"})
 	if err != nil {
 		t.Fatalf("show_file .gitmodules: %v", err)
 	}
@@ -540,9 +540,9 @@ func TestListBranchesTool(t *testing.T) {
 	gitOut(t, dir, "branch", "feature/x")
 	gitOut(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
 	gitOut(t, dir, "update-ref", "refs/remotes/origin/feature/x", "HEAD")
-	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
+	d := newReadDeps(t, root, map[string]string{"github.com/org/app": "read"}, time.Minute)
 
-	out, err := callTool(t, listBranches(d, "reader"), ListBranchesInput{ri("org/app")})
+	out, err := callTool(t, listBranches(d, "reader"), ListBranchesInput{ri("github.com/org/app")})
 	if err != nil {
 		t.Fatalf("list_branches: %v", err)
 	}
@@ -592,10 +592,10 @@ func TestFetchTool(t *testing.T) {
 	integrationTest(t)
 	root := t.TempDir()
 	workDir, _, cloneDir := setupFetchRepo(t, root)
-	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, 200*time.Millisecond)
+	d := newReadDeps(t, root, map[string]string{"no-remote/org/app": "read"}, 200*time.Millisecond)
 
 	// First fetch succeeds and creates remote-tracking refs.
-	out, err := callTool(t, fetchTool(d, "reader"), FetchInput{ri("org/app")})
+	out, err := callTool(t, fetchTool(d, "reader"), FetchInput{ri("no-remote/org/app")})
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
@@ -610,7 +610,7 @@ func TestFetchTool(t *testing.T) {
 	}
 
 	// Immediate second fetch is throttled.
-	out, err = callTool(t, fetchTool(d, "reader"), FetchInput{ri("org/app")})
+	out, err = callTool(t, fetchTool(d, "reader"), FetchInput{ri("no-remote/org/app")})
 	if err != nil {
 		t.Fatalf("fetch 2: %v", err)
 	}
@@ -629,7 +629,7 @@ func TestFetchTool(t *testing.T) {
 	oldSha := gitOut(t, workDir, "rev-parse", "refs/remotes/origin/main")
 
 	time.Sleep(250 * time.Millisecond)
-	out, err = callTool(t, fetchTool(d, "reader"), FetchInput{ri("org/app")})
+	out, err = callTool(t, fetchTool(d, "reader"), FetchInput{ri("no-remote/org/app")})
 	if err != nil {
 		t.Fatalf("fetch 3: %v", err)
 	}
@@ -646,14 +646,14 @@ func TestVerifyTool(t *testing.T) {
 	integrationTest(t)
 	root := t.TempDir()
 	workDir, _, cloneDir := setupFetchRepo(t, root)
-	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
+	d := newReadDeps(t, root, map[string]string{"no-remote/org/app": "read"}, time.Minute)
 
 	treeSHA := gitOut(t, workDir, "rev-parse", "HEAD^{tree}")
 	headSHA := gitOut(t, workDir, "rev-parse", "HEAD")
 
 	// Match: same tree, both clean.
 	out, err := callTool(t, verifyTool(d, "reader"), VerifyInput{
-		repoInput: ri("org/app"), Branch: "main", HeadTreeSHA: treeSHA, Dirty: false,
+		repoInput: ri("no-remote/org/app"), Branch: "main", HeadTreeSHA: treeSHA, Dirty: false,
 	})
 	if err != nil {
 		t.Fatalf("verify: %v", err)
@@ -673,7 +673,7 @@ func TestVerifyTool(t *testing.T) {
 
 	// Tree mismatch.
 	out, err = callTool(t, verifyTool(d, "reader"), VerifyInput{
-		repoInput: ri("org/app"), Branch: "main",
+		repoInput: ri("no-remote/org/app"), Branch: "main",
 		HeadTreeSHA: "0000000000000000000000000000000000000000", Dirty: false,
 	})
 	if err != nil {
@@ -688,7 +688,7 @@ func TestVerifyTool(t *testing.T) {
 
 	// Client dirty.
 	out, err = callTool(t, verifyTool(d, "reader"), VerifyInput{
-		repoInput: ri("org/app"), Branch: "main", HeadTreeSHA: treeSHA, Dirty: true,
+		repoInput: ri("no-remote/org/app"), Branch: "main", HeadTreeSHA: treeSHA, Dirty: true,
 	})
 	if err != nil {
 		t.Fatalf("verify client dirty: %v", err)
@@ -700,7 +700,7 @@ func TestVerifyTool(t *testing.T) {
 	// Host dirty.
 	writeFile(t, workDir, "file.txt", "hello\nhost edit\n")
 	out, err = callTool(t, verifyTool(d, "reader"), VerifyInput{
-		repoInput: ri("org/app"), Branch: "main", HeadTreeSHA: treeSHA, Dirty: false,
+		repoInput: ri("no-remote/org/app"), Branch: "main", HeadTreeSHA: treeSHA, Dirty: false,
 	})
 	if err != nil {
 		t.Fatalf("verify host dirty: %v", err)
@@ -719,7 +719,7 @@ func TestVerifyTool(t *testing.T) {
 	gitOut(t, workDir, "fetch", "origin")
 
 	out, err = callTool(t, verifyTool(d, "reader"), VerifyInput{
-		repoInput: ri("org/app"), Branch: "main",
+		repoInput: ri("no-remote/org/app"), Branch: "main",
 		HeadTreeSHA: gitOut(t, workDir, "rev-parse", "HEAD^{tree}"), Dirty: false,
 	})
 	if err != nil {
@@ -731,13 +731,13 @@ func TestVerifyTool(t *testing.T) {
 
 	// Missing branch.
 	_, err = callTool(t, verifyTool(d, "reader"), VerifyInput{
-		repoInput: ri("org/app"), Branch: "no-such-branch", HeadTreeSHA: treeSHA,
+		repoInput: ri("no-remote/org/app"), Branch: "no-such-branch", HeadTreeSHA: treeSHA,
 	})
 	wantCode(t, err, CodeNotFound)
 
 	// Invalid branch name.
 	_, err = callTool(t, verifyTool(d, "reader"), VerifyInput{
-		repoInput: ri("org/app"), Branch: "--help", HeadTreeSHA: treeSHA,
+		repoInput: ri("no-remote/org/app"), Branch: "--help", HeadTreeSHA: treeSHA,
 	})
 	wantCode(t, err, CodeInvalidArg)
 }

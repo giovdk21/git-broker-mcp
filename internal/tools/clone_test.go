@@ -23,8 +23,8 @@ func newCloneDeps(t *testing.T) (*Deps, *dpEnv, string) {
 	dir := filepath.Join(root, "local", "app")
 	initRepo(t, dir, "") // real repo, branch main, one commit, no origin
 	d := newScannedDeps(t, root, []acl.TokenConfig{
-		{ID: "writer", Repos: map[string]string{"local/app": "read+commit"}},
-		{ID: "reader", Repos: map[string]string{"local/app": "read"}},
+		{ID: "writer", Repos: map[string]string{"no-remote/local/app": "read+commit"}},
+		{ID: "reader", Repos: map[string]string{"no-remote/local/app": "read"}},
 	})
 	dp := newDPEnv(t, d.Audit, "writer", "reader")
 	d.DataPlane = dp.store
@@ -53,7 +53,7 @@ func TestCloneRepoHappyPath(t *testing.T) {
 	hostTree := gitOut(t, dir, "rev-parse", "HEAD^{tree}")
 
 	// Branch omitted → the host default branch (main) is exported.
-	out, err := callTool(t, cloneRepo(d, "reader"), CloneRepoInput{repoInput: repoInput{Repo: "local/app"}})
+	out, err := callTool(t, cloneRepo(d, "reader"), CloneRepoInput{repoInput: repoInput{Repo: "no-remote/local/app"}})
 	if err != nil {
 		t.Fatalf("clone_repo: %v", err)
 	}
@@ -110,12 +110,12 @@ func TestCloneRepoEmptyRepo(t *testing.T) {
 	}
 	gitOut(t, dir, "init", "-b", "main") // unborn, no commits
 	d := newScannedDeps(t, root, []acl.TokenConfig{
-		{ID: "reader", Repos: map[string]string{"local/empty": "read"}},
+		{ID: "reader", Repos: map[string]string{"no-remote/local/empty": "read"}},
 	})
 	dp := newDPEnv(t, d.Audit, "reader")
 	d.DataPlane = dp.store
 
-	_, err := callTool(t, cloneRepo(d, "reader"), CloneRepoInput{repoInput: repoInput{Repo: "local/empty"}})
+	_, err := callTool(t, cloneRepo(d, "reader"), CloneRepoInput{repoInput: repoInput{Repo: "no-remote/local/empty"}})
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeNotFound {
 		t.Fatalf("err = %v, want not_found for empty repo", err)
@@ -133,7 +133,7 @@ func TestCloneRepoBranch(t *testing.T) {
 	gitOut(t, dir, "checkout", "-q", "main")
 
 	out, err := callTool(t, cloneRepo(d, "reader"), CloneRepoInput{
-		repoInput: repoInput{Repo: "local/app"},
+		repoInput: repoInput{Repo: "no-remote/local/app"},
 		Branch:    "feature",
 	})
 	if err != nil {
@@ -177,7 +177,7 @@ func TestCloneRepoCap(t *testing.T) {
 	gitOut(t, dir, "add", "big.bin")
 	gitOut(t, dir, "commit", "-m", "big file")
 
-	_, err := callTool(t, cloneRepo(d, "reader"), CloneRepoInput{repoInput: repoInput{Repo: "local/app"}})
+	_, err := callTool(t, cloneRepo(d, "reader"), CloneRepoInput{repoInput: repoInput{Repo: "no-remote/local/app"}})
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeTooLarge {
 		t.Fatalf("err = %v, want too_large over the compressed cap", err)

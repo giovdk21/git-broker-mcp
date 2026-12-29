@@ -71,7 +71,7 @@ func newTierFixture(t *testing.T) *tierFixture {
 	gitOutW(t, host, "-c", "user.name=Test", "-c", "user.email=test@host.local", "commit", "-qm", "initial")
 	gitOutW(t, host, "push", "-q", "origin", "main")
 
-	// Scan root layout: <root>/scan/org/app → repo ID "org/app".
+	// Scan root layout: <root>/scan/org/app → repo ID "github.com/org/app".
 	scanRoot := filepath.Join(root, "scan")
 	repoDir := filepath.Join(scanRoot, "org", "app")
 	if err := os.MkdirAll(repoDir, 0o755); err != nil {
@@ -87,15 +87,15 @@ func newTierFixture(t *testing.T) *tierFixture {
 	if err := scanner.Rescan(); err != nil {
 		t.Fatalf("Rescan: %v", err)
 	}
-	if _, ok := scanner.Find("org/app"); !ok {
+	if _, ok := scanner.Find("github.com/org/app"); !ok {
 		t.Fatalf("org/app not discovered: %+v", scanner.Repos())
 	}
 
 	aclDB, err := acl.New([]acl.TokenConfig{
-		{ID: "reader", Repos: map[string]string{"org/app": "read"}},
-		{ID: "committer", Repos: map[string]string{"org/app": "read+commit"}},
-		{ID: "pusher", Repos: map[string]string{"org/app": "read+commit+push"}},
-		{ID: "merger", Repos: map[string]string{"org/app": "read+commit+push+merge"}},
+		{ID: "reader", Repos: map[string]string{"github.com/org/app": "read"}},
+		{ID: "committer", Repos: map[string]string{"github.com/org/app": "read+commit"}},
+		{ID: "pusher", Repos: map[string]string{"github.com/org/app": "read+commit+push"}},
+		{ID: "merger", Repos: map[string]string{"github.com/org/app": "read+commit+push+merge"}},
 	})
 	if err != nil {
 		t.Fatalf("acl.New: %v", err)
@@ -208,7 +208,7 @@ func (f *tierFixture) requireAllowed(t *testing.T, cs *mcp.ClientSession, tool s
 }
 
 func tierArgs(extra map[string]any) map[string]any {
-	args := map[string]any{"repo": "org/app"}
+	args := map[string]any{"repo": "github.com/org/app"}
 	for k, v := range extra {
 		args[k] = v
 	}

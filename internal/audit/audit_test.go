@@ -15,7 +15,7 @@ import (
 func TestLogToBuffer(t *testing.T) {
 	var buf bytes.Buffer
 	l := New(&buf, "Host Broker <broker@host.local>")
-	l.Log(Event{Token: "alice", Repo: "org/app", Tool: "list_repos", Status: "ok"})
+	l.Log(Event{Token: "alice", Repo: "github.com/org/app", Tool: "list_repos", Status: "ok"})
 	l.Log(Event{Token: "bob", Tool: "status", Status: "error", Error: "boom",
 		Params: map[string]any{"branch": "main"}})
 
@@ -27,7 +27,7 @@ func TestLogToBuffer(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[0]), &ev); err != nil {
 		t.Fatalf("line 1 not valid JSON: %v", err)
 	}
-	if ev.Token != "alice" || ev.Repo != "org/app" || ev.Tool != "list_repos" || ev.Status != "ok" {
+	if ev.Token != "alice" || ev.Repo != "github.com/org/app" || ev.Tool != "list_repos" || ev.Status != "ok" {
 		t.Errorf("unexpected event: %+v", ev)
 	}
 	if ev.Author != "Host Broker <broker@host.local>" {

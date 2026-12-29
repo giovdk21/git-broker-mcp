@@ -159,7 +159,7 @@ func writerTokens() []acl.TokenConfig {
 	return []acl.TokenConfig{
 		{
 			ID:    "writer",
-			Repos: map[string]string{"org/app": "read+commit"},
+			Repos: map[string]string{"github.com/org/app": "read+commit"},
 			Push:  &acl.PushConfig{Allow: []string{"feature/*"}},
 		},
 	}
@@ -295,7 +295,7 @@ func TestApplyCommitsHappyPath(t *testing.T) {
 		[]byte(formatPatch(t, client, shas[1])),
 	}
 
-	out, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	out, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"second", "third"}, patches)
 	if err != nil {
 		t.Fatalf("apply_commits: %v", err)
@@ -368,7 +368,7 @@ func TestApplyCommitsMetadataValidation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			in := applyInput("org/app", "main", base)
+			in := applyInput("github.com/org/app", "main", base)
 			in.Commits = []dataplane.CommitMeta{good}
 			tc.mutate(&in)
 			_, err := callTool(t, applyCommits(d, "writer"), in)
@@ -394,13 +394,13 @@ func TestApplyCommitsDiverged(t *testing.T) {
 	patch := []byte(formatPatch(t, client, sha))
 
 	// First application succeeds.
-	if _, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	if _, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"second"}, [][]byte{patch}); err != nil {
 		t.Fatalf("first apply: %v", err)
 	}
 	// Replaying the same base is rejected as diverged (checked at retry
 	// time, after the uploads complete).
-	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"second"}, [][]byte{patch})
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeDiverged {
@@ -410,7 +410,7 @@ func TestApplyCommitsDiverged(t *testing.T) {
 		t.Errorf("message %q lacks divergence info", gerr.Message)
 	}
 	// Unknown base sha is an invalid argument, not a divergence.
-	_, err = applyViaUpload(t, d, env, "writer", applyInput("org/app", "main",
+	_, err = applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main",
 		"1111111111111111111111111111111111111111"),
 		[]string{"second"}, [][]byte{patch})
 	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
@@ -431,7 +431,7 @@ func TestApplyCommitsRefusesDirtyHost(t *testing.T) {
 	sha := commitShas(t, client, base+"..HEAD")[0]
 
 	writeFile(t, host, "operator-note.txt", "do not touch\n")
-	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"second"}, [][]byte{[]byte(formatPatch(t, client, sha))})
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeHostDirty {
@@ -465,7 +465,7 @@ index 0000000..1111111 100644
 +whatever
 `)
 
-	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"second", "bad"}, [][]byte{good, bad})
 	if err == nil {
 		t.Fatal("apply succeeded, want failure")
@@ -513,7 +513,7 @@ func TestApplyCommitsConcurrency(t *testing.T) {
 		wg.Add(1)
 		go func(i int, p []byte) {
 			defer wg.Done()
-			_, errs[i] = applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+			_, errs[i] = applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 				[]string{"add"}, [][]byte{p})
 		}(i, p)
 	}
@@ -566,7 +566,7 @@ func TestApplyCommitsHardening(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+			_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 				[]string{"evil"}, [][]byte{[]byte(tc.patch)})
 			if err == nil {
 				t.Fatal("accepted, want rejection")
@@ -610,7 +610,7 @@ func TestApplyCommitsSymlinkRoundTrip(t *testing.T) {
 	commitAll(t, client, "add link")
 	sha := gitOut(t, client, "rev-parse", "HEAD")
 
-	out, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	out, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"add link"}, [][]byte{[]byte(formatPatch(t, client, sha))})
 	if err != nil {
 		t.Fatalf("apply: %v", err)
@@ -666,7 +666,7 @@ func TestApplyCommitsRejectsComposedSymlinkEscape(t *testing.T) {
 	commitAll(t, client, "add composed link")
 	sha2 := gitOut(t, client, "rev-parse", "HEAD")
 
-	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"add in-root link", "add composed link"},
 		[][]byte{[]byte(formatPatch(t, client, sha1)), []byte(formatPatch(t, client, sha2))})
 	if err == nil {
@@ -720,7 +720,7 @@ func TestApplyCommitsAllowsInRootSymlinkChains(t *testing.T) {
 	commitAll(t, client, "add in-root link chain")
 	sha := gitOut(t, client, "rev-parse", "HEAD")
 
-	out, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	out, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"add in-root link chain"}, [][]byte{[]byte(formatPatch(t, client, sha))})
 	if err != nil {
 		t.Fatalf("apply: %v", err)
@@ -769,7 +769,7 @@ func TestApplyCommitsRejectsAbsoluteTargetTraversal(t *testing.T) {
 	commitAll(t, client, "add traversing link")
 	sha := gitOut(t, client, "rev-parse", "HEAD")
 
-	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"add traversing link"}, [][]byte{[]byte(formatPatch(t, client, sha))})
 	if err == nil {
 		t.Fatal("apply succeeded, want rejection of the absolute-target traversal")
@@ -833,7 +833,7 @@ func TestApplyCommitsRejectsCaseCollidedSymlinkChain(t *testing.T) {
 		"@@ -0,0 +1 @@\n" +
 		"+pwned\n"
 
-	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"case collision"}, [][]byte{[]byte(patch)})
 	if err == nil {
 		t.Fatal("apply succeeded, want rejection of the case-collided chain")
@@ -879,7 +879,7 @@ func TestApplyCommitsUploadIntegrity(t *testing.T) {
 			Name: "p.diff", Size: int64(len(patch)), SHA256: strings.Repeat("0", 64),
 		},
 	}}
-	in := applyInput("org/app", "main", base)
+	in := applyInput("github.com/org/app", "main", base)
 	in.Commits = badMeta
 	out, err := callTool(t, applyCommits(d, "writer"), in)
 	if err != nil || out.Status != "upload_required" {
@@ -893,7 +893,7 @@ func TestApplyCommitsUploadIntegrity(t *testing.T) {
 	}
 	// The pending request was invalidated: retrying fails cleanly.
 	_, err = callTool(t, applyCommits(d, "writer"), ApplyCommitsInput{
-		repoInput: repoInput{Repo: "org/app"}, RequestState: out.RequestState,
+		repoInput: repoInput{Repo: "github.com/org/app"}, RequestState: out.RequestState,
 	})
 	if err == nil || !strings.Contains(err.Error(), "request_state") {
 		t.Errorf("retry after invalidation: err = %v", err)
@@ -903,14 +903,14 @@ func TestApplyCommitsUploadIntegrity(t *testing.T) {
 	}
 
 	// Missing upload: retry before streaming anything.
-	in = applyInput("org/app", "main", base)
+	in = applyInput("github.com/org/app", "main", base)
 	in.Commits = meta
 	out, err = callTool(t, applyCommits(d, "writer"), in)
 	if err != nil || out.Status != "upload_required" {
 		t.Fatalf("metadata call: out=%+v err=%v", out, err)
 	}
 	_, err = callTool(t, applyCommits(d, "writer"), ApplyCommitsInput{
-		repoInput: repoInput{Repo: "org/app"}, RequestState: out.RequestState,
+		repoInput: repoInput{Repo: "github.com/org/app"}, RequestState: out.RequestState,
 	})
 	if err == nil || !strings.Contains(err.Error(), "not been uploaded") {
 		t.Errorf("retry without upload: err = %v", err)
@@ -918,7 +918,7 @@ func TestApplyCommitsUploadIntegrity(t *testing.T) {
 
 	// Happy path: metadata → upload → retry succeeds, and the consumed
 	// request state cannot be replayed.
-	in = applyInput("org/app", "main", base)
+	in = applyInput("github.com/org/app", "main", base)
 	in.Commits = meta
 	out3, err := callTool(t, applyCommits(d, "writer"), in)
 	if err != nil {
@@ -930,7 +930,7 @@ func TestApplyCommitsUploadIntegrity(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("upload: HTTP %d", res.StatusCode)
 	}
-	retry := ApplyCommitsInput{repoInput: repoInput{Repo: "org/app"}, RequestState: out3.RequestState}
+	retry := ApplyCommitsInput{repoInput: repoInput{Repo: "github.com/org/app"}, RequestState: out3.RequestState}
 	if _, err := callTool(t, applyCommits(d, "writer"), retry); err != nil {
 		t.Fatalf("first retry: %v", err)
 	}
@@ -984,7 +984,7 @@ func TestBootstrapEmptyRepo(t *testing.T) {
 	d, _, env := newWriteDeps(t, root, writerTokens())
 	client, shas, patches, messages := clientHistory(t, 3)
 
-	out, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", ""), messages, patches)
+	out, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", ""), messages, patches)
 	if err != nil {
 		t.Fatalf("bootstrap: %v", err)
 	}
@@ -1030,7 +1030,7 @@ func TestBootstrapNonEmptyRefused(t *testing.T) {
 	_, _, patches, messages := clientHistory(t, 1)
 
 	base := gitOut(t, host, "rev-parse", "HEAD")
-	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", ""), messages, patches)
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", ""), messages, patches)
 	var gerr *gitx.Error
 	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
 		t.Fatalf("err = %v, want invalid_argument", err)
@@ -1053,7 +1053,7 @@ func TestBootstrapOverrideBacksUpAndReplays(t *testing.T) {
 	oldMain := gitOut(t, host, "rev-parse", "main")
 	oldTree := gitOut(t, host, "rev-parse", "main^{tree}")
 
-	in := applyInput("org/app", "main", "")
+	in := applyInput("github.com/org/app", "main", "")
 	in.AllowNonempty = true
 	out, err := applyViaUpload(t, d, env, "writer", in, messages, patches)
 	if err != nil {
@@ -1107,7 +1107,7 @@ index 0000000..1111111 100644
 -not present
 +whatever
 `)
-	in := applyInput("org/app", "main", "")
+	in := applyInput("github.com/org/app", "main", "")
 	in.AllowNonempty = true
 	_, err := applyViaUpload(t, d, env, "writer", in,
 		[]string{messages[0], "bad"}, [][]byte{patches[0], bad})
@@ -1144,7 +1144,7 @@ index 0000000..1111111 100644
 -not present
 +whatever
 `)
-	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", ""),
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", ""),
 		[]string{messages[0], "bad"}, [][]byte{patches[0], bad})
 	if err == nil {
 		t.Fatal("bootstrap succeeded, want failure")
@@ -1191,7 +1191,7 @@ func TestApplyCommitsRejectsEscapingSymlinkRename(t *testing.T) {
 	sha := gitOut(t, client, "rev-parse", "HEAD")
 	patch := []byte(formatPatch(t, client, sha))
 
-	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"move link to root"}, [][]byte{patch})
 	if err == nil {
 		t.Fatal("apply succeeded, want rejection of the escaping symlink rename")
@@ -1221,7 +1221,7 @@ func TestApplyCommitsRejectsGitmodulesChange(t *testing.T) {
 	sha := gitOut(t, client, "rev-parse", "HEAD")
 	patch := []byte(formatPatch(t, client, sha))
 
-	_, err := applyViaUpload(t, d, env, "writer", applyInput("org/app", "main", base),
+	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"add gitmodules"}, [][]byte{patch})
 	if err == nil {
 		t.Fatal("apply succeeded, want rejection of the .gitmodules change")

@@ -85,8 +85,8 @@ func TestCheckBranchNameRejectsBackupNamespace(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "org", "app")
 	initRepo(t, dir, "git@github.com:org/app.git")
-	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
-	repo, err := d.findRepo("org/app")
+	d := newReadDeps(t, root, map[string]string{"github.com/org/app": "read"}, time.Minute)
+	repo, err := d.findRepo("github.com/org/app")
 	if err != nil {
 		t.Fatalf("findRepo: %v", err)
 	}
@@ -112,9 +112,9 @@ func TestListBranchesHidesBackupRefs(t *testing.T) {
 	gitOut(t, dir, "branch", "feature/x")
 	gitOut(t, dir, "update-ref", "refs/heads/backup/pre-bootstrap-2026-12-29T00-00-00Z/heads/main", "HEAD")
 	gitOut(t, dir, "update-ref", "refs/heads/backup/pre-identity-rewrite-2026-12-29T01-00-00Z", "HEAD")
-	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
+	d := newReadDeps(t, root, map[string]string{"github.com/org/app": "read"}, time.Minute)
 
-	out, err := callTool(t, listBranches(d, "reader"), ListBranchesInput{repoInput: repoInput{Repo: "org/app"}})
+	out, err := callTool(t, listBranches(d, "reader"), ListBranchesInput{repoInput: repoInput{Repo: "github.com/org/app"}})
 	if err != nil {
 		t.Fatalf("list_branches: %v", err)
 	}
@@ -133,8 +133,8 @@ func TestListBranchesHidesBackupRefs(t *testing.T) {
 func TestRewriteRefusesBackupBranchHead(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t)
-	d, _, _ := newWriteDeps(t, f.root, writerTokens())
-	mustSetIdentity(t, d, "org/app", "Alice", "alice@example.com")
+	d, _, _ := newWriteDeps(t, f.root, writerTokensLocal())
+	mustSetIdentity(t, d, "no-remote/org/app", "Alice", "alice@example.com")
 	writeFile(t, f.host, "a.txt", "a\n")
 	commitAll(t, f.host, "local one")
 
@@ -144,7 +144,7 @@ func TestRewriteRefusesBackupBranchHead(t *testing.T) {
 	gitOut(t, f.host, "symbolic-ref", "HEAD", "refs/heads/backup/pre-identity-rewrite-2026-12-29T00-00-00Z")
 
 	h := rewriteUnpushedIdentityTool(d, "writer")
-	_, err := callTool(t, h, RewriteUnpushedIdentityInput{repoInput: repoInput{Repo: "org/app"}, Confirm: false})
+	_, err := callTool(t, h, RewriteUnpushedIdentityInput{repoInput: repoInput{Repo: "no-remote/org/app"}, Confirm: false})
 	if err == nil {
 		t.Fatal("rewrite on a backup snapshot branch succeeded, want refusal")
 	}
@@ -298,8 +298,8 @@ func TestBackupRefsPrunesOldEvents(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, "org", "app")
 	initRepo(t, dir, "git@github.com:org/app.git")
-	d := newReadDeps(t, root, map[string]string{"org/app": "read"}, time.Minute)
-	repo, err := d.findRepo("org/app")
+	d := newReadDeps(t, root, map[string]string{"github.com/org/app": "read"}, time.Minute)
+	repo, err := d.findRepo("github.com/org/app")
 	if err != nil {
 		t.Fatalf("findRepo: %v", err)
 	}
@@ -335,15 +335,15 @@ func TestBackupRefsPrunesOldEvents(t *testing.T) {
 func TestRewritePrunesOldBackupEvents(t *testing.T) {
 	integrationTest(t)
 	f := newRemoteFixture(t)
-	d, _, _ := newWriteDeps(t, f.root, writerTokens())
-	mustSetIdentity(t, d, "org/app", "Alice", "alice@example.com")
+	d, _, _ := newWriteDeps(t, f.root, writerTokensLocal())
+	mustSetIdentity(t, d, "no-remote/org/app", "Alice", "alice@example.com")
 	writeFile(t, f.host, "a.txt", "a\n")
 	commitAll(t, f.host, "local one")
 	gitOut(t, f.host, "update-ref", "refs/heads/backup/pre-bootstrap-2020-01-01T00-00-00Z/heads/main", "HEAD")
 	shrinkBackupRetention(t, 1, time.Hour)
 
 	h := rewriteUnpushedIdentityTool(d, "writer")
-	out, err := callTool(t, h, RewriteUnpushedIdentityInput{repoInput: repoInput{Repo: "org/app"}, Confirm: true})
+	out, err := callTool(t, h, RewriteUnpushedIdentityInput{repoInput: repoInput{Repo: "no-remote/org/app"}, Confirm: true})
 	if err != nil {
 		t.Fatalf("rewrite: %v", err)
 	}

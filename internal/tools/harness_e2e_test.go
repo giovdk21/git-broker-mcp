@@ -73,7 +73,7 @@ func TestReferenceHarnessEndToEnd(t *testing.T) {
 	out := runPython(t, python, script,
 		"--url", f.url,
 		"--secret", e2eWriterSecret,
-		"--repo", "org/app",
+		"--repo", "no-remote/org/app",
 		"--workdir", f.client,
 		"--branch", "main",
 	)
@@ -110,7 +110,7 @@ func TestSkillHarnessPutGet(t *testing.T) {
 			SHA256: hex.EncodeToString(sum[:]),
 		},
 	}
-	_, uploads, err := f.store.BeginUpload("writer", "org/app", "main", f.baseSHA, false, []dataplane.CommitMeta{meta})
+	_, uploads, err := f.store.BeginUpload("writer", "no-remote/org/app", "main", f.baseSHA, false, []dataplane.CommitMeta{meta})
 	if err != nil {
 		t.Fatalf("BeginUpload: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestSkillHarnessPutGet(t *testing.T) {
 	// Download: mint a download capability, then fetch it with the skill's
 	// get subcommand, verifying sha256 and size before writing.
 	content := []byte("download payload\n")
-	dl, err := f.store.BeginDownload("writer", "org/app", "pull", content)
+	dl, err := f.store.BeginDownload("writer", "no-remote/org/app", "pull", content)
 	if err != nil {
 		t.Fatalf("BeginDownload: %v", err)
 	}

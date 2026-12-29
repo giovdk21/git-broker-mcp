@@ -15,7 +15,7 @@ type ListReposInput struct{}
 
 // RepoInfo is one repo visible to the calling token.
 type RepoInfo struct {
-	ID    string `json:"id" jsonschema:"Repository identity, e.g. org/app"`
+	ID    string `json:"id" jsonschema:"Repository identity, e.g. github.com/org/app"`
 	Forge string `json:"forge" jsonschema:"Forge routing: github, gitlab, or none (git-only)"`
 	Tier  string `json:"tier" jsonschema:"Access tier granted to this token: read, read+commit, read+commit+push, or read+commit+push+merge"`
 	// ForgeCLI is the host CLI serving this repo's forge tools, auto-

@@ -36,19 +36,19 @@ const (
 	ghGraphQLThreads = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:50){nodes{id isResolved isOutdated path line comments(first:50){nodes{body createdAt url author{login}}}}}}}}`
 )
 
-// ghOwnerName splits a GitHub repo ID (owner/repo) into its parts.
-func ghOwnerName(repoID string) (owner, name string, err error) {
-	owner, name, ok := strings.Cut(repoID, "/")
+// ghOwnerName splits a GitHub repo slug (owner/repo) into its parts.
+func ghOwnerName(slug string) (owner, name string, err error) {
+	owner, name, ok := strings.Cut(slug, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-		return "", "", &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("repo ID %q is not an owner/repo GitHub slug", repoID)}
+		return "", "", &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("repo slug %q is not an owner/repo GitHub slug", slug)}
 	}
 	return owner, name, nil
 }
 
 // glabProjectEsc returns the URL-escaped project path for GitLab API
 // endpoints (subgroup slashes become %2F).
-func glabProjectEsc(repoID string) string {
-	return url.PathEscape(repoID)
+func glabProjectEsc(slug string) string {
+	return url.PathEscape(slug)
 }
 
 // ---- ci_status ----
@@ -176,7 +176,7 @@ func ciStatusTool(d *Deps, tokenID string) mcp.ToolHandlerFor[CIStatusInput, CIS
 // ghCommitChecks fetches the check runs and commit statuses of one commit
 // via the GitHub REST API (through gh api).
 func (d *Deps) ghCommitChecks(ctx context.Context, repo repos.Repo, sha string) ([]CICheck, error) {
-	owner, name, err := ghOwnerName(repo.ID)
+	owner, name, err := ghOwnerName(repo.Slug)
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +238,7 @@ func (d *Deps) ghCommitChecks(ctx context.Context, repo repos.Repo, sha string) 
 // glabCommitChecks fetches the commit statuses and the latest pipeline's
 // jobs of one commit via the GitLab API (through glab api).
 func (d *Deps) glabCommitChecks(ctx context.Context, repo repos.Repo, sha string) ([]CICheck, string, error) {
-	proj := glabProjectEsc(repo.ID)
+	proj := glabProjectEsc(repo.Slug)
 	var checks []CICheck
 	var note string
 
@@ -486,7 +486,7 @@ func listPRsTool(d *Deps, tokenID string) mcp.ToolHandlerFor[ListPRsInput, ListP
 			}
 		case forge.CLIGLab:
 			glabState := map[string]string{"open": "opened", "closed": "closed", "merged": "merged", "all": "all"}[state]
-			endpoint := "projects/" + glabProjectEsc(repo.ID) + "/merge_requests?state=" + glabState +
+			endpoint := "projects/" + glabProjectEsc(repo.Slug) + "/merge_requests?state=" + glabState +
 				"&per_page=" + strconv.Itoa(maxPRListEntries+1)
 			if in.Branch != "" {
 				endpoint += "&source_branch=" + url.QueryEscape(in.Branch)
@@ -650,7 +650,7 @@ func prCommentsTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PRCommentsInput,
 				acc.add(PRComment{Kind: "review", Author: r.Author.Login, Body: r.Body, CreatedAt: r.SubmittedAt, ReviewState: r.State})
 			}
 			// Inline review threads via GraphQL (no dedicated gh subcommand).
-			owner, name, err := ghOwnerName(repo.ID)
+			owner, name, err := ghOwnerName(repo.Slug)
 			if err != nil {
 				return nil, out, err
 			}
@@ -710,7 +710,7 @@ func prCommentsTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PRCommentsInput,
 			}
 		case forge.CLIGLab:
 			res, err := d.Forge.RunAPI(ctx, repo, cli, "GET",
-				"projects/"+glabProjectEsc(repo.ID)+"/merge_requests/"+n+"/discussions?per_page=50")
+				"projects/"+glabProjectEsc(repo.Slug)+"/merge_requests/"+n+"/discussions?per_page=50")
 			if err != nil {
 				return nil, out, err
 			}

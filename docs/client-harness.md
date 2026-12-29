@@ -72,8 +72,11 @@ exploration.
 2. Model calls `link_repo` (writes the marker file) and initializes the
    local repo with the host's branch name: `git init -b <default_branch>`
    from `list_repos`.
-3. Model calls `clone_repo` with `{repo}` (branch optional — defaults to the
-   host default branch). The result carries `head_sha`, `head_tree_sha`, and
+3. Model calls `clone_repo` with `{repo}` — the repo ID exactly as
+   `list_repos` advertises it (`host/slug`, e.g. `github.com/org/app`, or
+   `no-remote/<path>` for repos without a parseable origin; branch optional —
+   defaults to the host default branch). The result carries `head_sha`,
+   `head_tree_sha`, and
    a single-use `download` URL for the tar.gz (capped by
    `archive.upload_max_mb`).
 4. **Harness** streams the download (`GET` — no auth header; the

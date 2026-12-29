@@ -99,7 +99,7 @@ func newReadFixture(t *testing.T) *readFixture {
 	}
 
 	aclDB, err := acl.New([]acl.TokenConfig{
-		{ID: "reader", Repos: map[string]string{"org/app": "read"}},
+		{ID: "reader", Repos: map[string]string{"github.com/org/app": "read"}},
 	})
 	if err != nil {
 		t.Fatalf("acl.New: %v", err)
@@ -157,7 +157,7 @@ func TestReadToolsEndToEnd(t *testing.T) {
 	cs := f.connectReader(t)
 
 	// status over MCP.
-	status, res := callReadTool[tools.StatusOutput](t, cs, "status", map[string]any{"repo": "org/app"})
+	status, res := callReadTool[tools.StatusOutput](t, cs, "status", map[string]any{"repo": "github.com/org/app"})
 	if res.IsError {
 		t.Fatalf("status returned error: %s", res.Content)
 	}
@@ -166,7 +166,7 @@ func TestReadToolsEndToEnd(t *testing.T) {
 	}
 
 	// log over MCP.
-	log, res := callReadTool[tools.LogOutput](t, cs, "log", map[string]any{"repo": "org/app", "limit": 10})
+	log, res := callReadTool[tools.LogOutput](t, cs, "log", map[string]any{"repo": "github.com/org/app", "limit": 10})
 	if res.IsError {
 		t.Fatalf("log returned error: %s", res.Content)
 	}
@@ -175,7 +175,7 @@ func TestReadToolsEndToEnd(t *testing.T) {
 	}
 
 	// show_file over MCP: compact metadata (no content inline).
-	sf, res := callReadTool[tools.ShowFileOutput](t, cs, "show_file", map[string]any{"repo": "org/app", "path": "file.txt"})
+	sf, res := callReadTool[tools.ShowFileOutput](t, cs, "show_file", map[string]any{"repo": "github.com/org/app", "path": "file.txt"})
 	if res.IsError {
 		t.Fatalf("show_file returned error: %s", res.Content)
 	}
@@ -187,7 +187,7 @@ func TestReadToolsEndToEnd(t *testing.T) {
 	}
 
 	// list_branches over MCP.
-	lb, res := callReadTool[tools.ListBranchesOutput](t, cs, "list_branches", map[string]any{"repo": "org/app"})
+	lb, res := callReadTool[tools.ListBranchesOutput](t, cs, "list_branches", map[string]any{"repo": "github.com/org/app"})
 	if res.IsError {
 		t.Fatalf("list_branches returned error: %s", res.Content)
 	}
@@ -198,7 +198,7 @@ func TestReadToolsEndToEnd(t *testing.T) {
 	// verify over MCP: client computes its tree sha locally, broker compares.
 	treeSHA := gitOutE2E(t, f.workDir, "rev-parse", "HEAD^{tree}")
 	verify, res := callReadTool[tools.VerifyOutput](t, cs, "verify", map[string]any{
-		"repo": "org/app", "branch": "main", "head_tree_sha": treeSHA, "dirty": false,
+		"repo": "github.com/org/app", "branch": "main", "head_tree_sha": treeSHA, "dirty": false,
 	})
 	if res.IsError {
 		t.Fatalf("verify returned error: %s", res.Content)
@@ -209,7 +209,7 @@ func TestReadToolsEndToEnd(t *testing.T) {
 
 	// verify mismatch: wrong tree sha.
 	verify, res = callReadTool[tools.VerifyOutput](t, cs, "verify", map[string]any{
-		"repo": "org/app", "branch": "main",
+		"repo": "github.com/org/app", "branch": "main",
 		"head_tree_sha": "0000000000000000000000000000000000000000", "dirty": false,
 	})
 	if res.IsError {
@@ -220,7 +220,7 @@ func TestReadToolsEndToEnd(t *testing.T) {
 	}
 
 	// ACL denial: reader has no grant on org/other.
-	_, res = callReadTool[tools.StatusOutput](t, cs, "status", map[string]any{"repo": "org/other"})
+	_, res = callReadTool[tools.StatusOutput](t, cs, "status", map[string]any{"repo": "github.com/org/other"})
 	if !res.IsError {
 		t.Error("status on ungranted repo should return a tool error")
 	}
@@ -267,17 +267,17 @@ func TestLinkRepoEndToEnd(t *testing.T) {
 	f := newReadFixture(t)
 	cs := f.connectReader(t)
 
-	out, res := callReadTool[tools.LinkRepoOutput](t, cs, "link_repo", map[string]any{"repo": "org/app"})
+	out, res := callReadTool[tools.LinkRepoOutput](t, cs, "link_repo", map[string]any{"repo": "github.com/org/app"})
 	if res.IsError {
 		t.Fatalf("link_repo returned error: %s", res.Content)
 	}
 	if out.File != ".git-broker-mcp.local.json" {
 		t.Errorf("file = %q, want .git-broker-mcp.local.json", out.File)
 	}
-	if out.Content.Version != 1 || !out.Content.Enabled || out.Content.Repo != "org/app" {
+	if out.Content.Version != 1 || !out.Content.Enabled || out.Content.Repo != "github.com/org/app" {
 		t.Errorf("content = %+v, want {version:1 enabled:true repo:org/app}", out.Content)
 	}
-	if out.Repo.ID != "org/app" || out.Repo.Forge != "github" || out.Repo.Tier != "read" {
+	if out.Repo.ID != "github.com/org/app" || out.Repo.Forge != "github" || out.Repo.Tier != "read" {
 		t.Errorf("repo = %+v, want id org/app forge github tier read", out.Repo)
 	}
 	if !strings.Contains(out.Instructions, ".gitignore") {
@@ -285,7 +285,7 @@ func TestLinkRepoEndToEnd(t *testing.T) {
 	}
 
 	// ACL denial: reader has no grant on org/other.
-	_, res = callReadTool[tools.LinkRepoOutput](t, cs, "link_repo", map[string]any{"repo": "org/other"})
+	_, res = callReadTool[tools.LinkRepoOutput](t, cs, "link_repo", map[string]any{"repo": "github.com/org/other"})
 	if !res.IsError {
 		t.Error("link_repo on ungranted repo should return a tool error")
 	}
