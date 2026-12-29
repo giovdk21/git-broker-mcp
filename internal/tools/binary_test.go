@@ -233,7 +233,7 @@ func TestDeltaResultSize(t *testing.T) {
 func TestParseBinaryPayload(t *testing.T) {
 	// Forward + reverse literal blocks (the shape real git emits).
 	lines := []string{"literal 0", "HcmV?d00001", "", "literal 0", "HcmV?d00001", ""}
-	rs, ps, consumed, err := parseBinaryPayload(lines)
+	rs, ps, rrs, rps, consumed, err := parseBinaryPayload(lines)
 	if err != nil {
 		t.Fatalf("parseBinaryPayload: %v", err)
 	}
@@ -243,12 +243,40 @@ func TestParseBinaryPayload(t *testing.T) {
 	if consumed != len(lines) {
 		t.Errorf("consumed = %d, want %d", consumed, len(lines))
 	}
+	if rrs != 0 || rps != 0 {
+		t.Errorf("revResultSize=%d revProgramSize=%d, want 0, 0", rrs, rps)
+	}
+
+	// No reverse block: reverse sizes stay at the -1 sentinel.
+	_, _, rrs2, rps2, _, err := parseBinaryPayload([]string{"literal 7", "HcmV?d00001"})
+	if err != nil {
+		t.Fatalf("single block: %v", err)
+	}
+	if rrs2 != -1 || rps2 != -1 {
+		t.Errorf("no reverse block: revResultSize=%d revProgramSize=%d, want -1, -1", rrs2, rps2)
+	}
+
+	// Reverse delta block: program size from the declared header, result
+	// size from the dst_size varint (the pre-image size).
+	revProgram := testDeltaProgram(900, 12345)
+	revDeltaLines := []string{"literal 0", "HcmV?d00001", "", "delta " + strconv.Itoa(len(revProgram))}
+	revDeltaLines = append(revDeltaLines, testEncode85Lines(testDeflate(t, revProgram))...)
+	_, _, rrs3, rps3, _, err := parseBinaryPayload(revDeltaLines)
+	if err != nil {
+		t.Fatalf("reverse delta: %v", err)
+	}
+	if rrs3 != 12345 {
+		t.Errorf("reverse delta revResultSize = %d, want 12345", rrs3)
+	}
+	if rps3 != int64(len(revProgram)) {
+		t.Errorf("reverse delta revProgramSize = %d, want %d", rps3, len(revProgram))
+	}
 
 	// Forward delta block: result size comes from the dst_size varint,
 	// program size from the declared header.
 	program := testDeltaProgram(500, 54321)
 	deltaLines := append([]string{"delta " + strconv.Itoa(len(program))}, testEncode85Lines(testDeflate(t, program))...)
-	rs, ps, _, err = parseBinaryPayload(deltaLines)
+	rs, ps, _, _, _, err = parseBinaryPayload(deltaLines)
 	if err != nil {
 		t.Fatalf("delta parseBinaryPayload: %v", err)
 	}
@@ -260,14 +288,14 @@ func TestParseBinaryPayload(t *testing.T) {
 	}
 
 	// Literal result size comes straight from the header.
-	rs, _, _, err = parseBinaryPayload([]string{"literal 12345", "HcmV?d00001"})
+	rs, _, _, _, _, err = parseBinaryPayload([]string{"literal 12345", "HcmV?d00001"})
 	if err != nil || rs != 12345 {
 		t.Errorf("literal resultSize = %d, %v; want 12345", rs, err)
 	}
 
 	// Parsing stops at the format-patch signature, leaving it unconsumed.
 	withSig := []string{"literal 0", "HcmV?d00001", "", "-- ", "2.56.1.windows.2"}
-	_, _, consumed, err = parseBinaryPayload(withSig)
+	_, _, _, _, consumed, err = parseBinaryPayload(withSig)
 	if err != nil {
 		t.Fatalf("signature stop: %v", err)
 	}
@@ -297,7 +325,7 @@ func TestParseBinaryPayloadRejections(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, _, err := parseBinaryPayload(tc.lines)
+			_, _, _, _, _, err := parseBinaryPayload(tc.lines)
 			if tc.want == "" {
 				if err != nil {
 					t.Errorf("unexpected error: %v", err)

@@ -1318,6 +1318,85 @@ func TestParseAllPatchesBinaryCaps(t *testing.T) {
 	}
 }
 
+// TestParseAllPatchesBinaryReverseCaps enforces the inflated-size caps on
+// the REVERSE (pre-image) payload block of binary sections: per-file
+// result size, declared delta program size, and a separate per-call sum.
+// Synthetic patches keep this git-free (runs in -short mode).
+func TestParseAllPatchesBinaryReverseCaps(t *testing.T) {
+	// literalPatch builds a modification section whose forward block
+	// declares fwd and whose reverse block declares rev.
+	literalPatch := func(path string, fwd, rev uint64) string {
+		return fmt.Sprintf("diff --git a/%s b/%s\nindex 1111111..2222222 100644\nGIT binary patch\nliteral %d\nHcmV?d00001\n\nliteral %d\nHcmV?d00001\n", path, path, fwd, rev)
+	}
+	// revDeltaPatch builds a section with a small forward literal block
+	// and a reverse delta block; declared == 0 declares the true program
+	// size, anything else declares a (possibly lying) size. dst is the
+	// delta program's dst_size varint — the pre-image size for a reverse
+	// block.
+	revDeltaPatch := func(path string, declared, dst uint64) string {
+		program := testDeltaProgram(1, dst)
+		if declared == 0 {
+			declared = uint64(len(program))
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "diff --git a/%s b/%s\nindex 1111111..2222222 100644\nGIT binary patch\nliteral 1\nHcmV?d00001\n\ndelta %d\n", path, path, declared)
+		for _, line := range testEncode85Lines(testDeflate(t, program)) {
+			b.WriteString(line + "\n")
+		}
+		b.WriteString("\n")
+		return b.String()
+	}
+	run := func(patch string) error {
+		_, err := parseAllPatches([]commitWork{{Message: "m", Patch: []byte(patch)}}, false)
+		return err
+	}
+	wantCode := func(err error, code string) bool {
+		var gerr *gitx.Error
+		return errors.As(err, &gerr) && gerr.Code == code
+	}
+
+	// Reverse literal over the per-file cap is refused; at the cap passes.
+	if err := run(literalPatch("big.bin", 1, maxBinaryResultBytes+1)); !wantCode(err, CodeTooLarge) {
+		t.Errorf("reverse over per-file cap: err = %v, want too_large", err)
+	}
+	if err := run(literalPatch("ok.bin", 1, maxBinaryResultBytes)); err != nil {
+		t.Errorf("reverse at per-file cap: unexpected error %v", err)
+	}
+
+	// Reverse declared delta program size over the cap (a lying header).
+	if err := run(revDeltaPatch("prog.bin", maxBinaryProgramBytes+1, 10)); !wantCode(err, CodeTooLarge) {
+		t.Errorf("reverse over program cap: err = %v, want too_large", err)
+	}
+
+	// Reverse delta result (dst_size varint = pre-image size) over the
+	// per-file cap.
+	if err := run(revDeltaPatch("dst.bin", 0, maxBinaryResultBytes+1)); !wantCode(err, CodeTooLarge) {
+		t.Errorf("reverse over delta result cap: err = %v, want too_large", err)
+	}
+
+	// Reverse per-call sum cap: 10 × 100 MiB passes (1000 MiB ≤ 1 GiB),
+	// 11 × fails. Forward sizes stay tiny so only the reverse sum trips.
+	var ten, eleven strings.Builder
+	for i := 0; i < 11; i++ {
+		p := literalPatch(fmt.Sprintf("r%d.bin", i), 1, maxBinaryResultBytes)
+		eleven.WriteString(p)
+		if i < 10 {
+			ten.WriteString(p)
+		}
+	}
+	if err := run(ten.String()); err != nil {
+		t.Errorf("reverse at per-call sum cap: unexpected error %v", err)
+	}
+	if err := run(eleven.String()); !wantCode(err, CodeTooLarge) {
+		t.Errorf("reverse over per-call sum cap: err = %v, want too_large", err)
+	}
+
+	// A legit small reverse block passes.
+	if err := run(literalPatch("small.bin", 3000, 2000)); err != nil {
+		t.Errorf("legit reverse block: unexpected error %v", err)
+	}
+}
+
 // TestRemoveAddedFilesStaysInsideRepo checks that rollback deletion never
 // reaches outside the repository through a worktree symlink, while ordinary
 // in-repo removals — including through symlinks that stay inside the repo —

@@ -77,6 +77,15 @@ type patchSection struct {
 	binaryResultSize  int64
 	binaryProgramSize int64
 
+	// binaryReverseResultSize and binaryReverseProgramSize are the REVERSE
+	// payload block's declared sizes (the pre-image; that block is only
+	// used by git apply -R, which the broker never runs). -1 when the
+	// section has no reverse block. They are capped like the forward sizes
+	// in checkBinaryResultCaps so a lying reverse header cannot drive
+	// unbounded inflation inside git apply.
+	binaryReverseResultSize  int64
+	binaryReverseProgramSize int64
+
 	// newContent reconstructs the new-side file content from hunk lines
 	// (context + added). Used to validate symlink targets.
 	newContent []string
@@ -272,12 +281,14 @@ header:
 			// modifications that carry no mode headers or hunks.
 			sec.binary = true
 			sec.changed = true
-			rs, ps, consumed, perr := parseBinaryPayload(lines[i+1:])
+			rs, ps, rrs, rps, consumed, perr := parseBinaryPayload(lines[i+1:])
 			if perr != nil {
 				return sec, perr
 			}
 			sec.binaryResultSize = rs
 			sec.binaryProgramSize = ps
+			sec.binaryReverseResultSize = rrs
+			sec.binaryReverseProgramSize = rps
 			i += consumed
 		case strings.HasPrefix(line, "Binary files "):
 			// Without --binary, git emits no payload: the section cannot

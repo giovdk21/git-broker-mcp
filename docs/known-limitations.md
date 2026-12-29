@@ -127,7 +127,11 @@ noted where they exist.
   Because git binary payloads are zlib-deflated, a small compressed patch
   can inflate on apply — the cap is enforced on the extracted result size
   (literal header / delta `dst_size`), not on the compressed bytes, which
-  are separately capped at 128 MiB/patch and 256 MiB/call. New binary files
+  are separately capped at 128 MiB/patch and 256 MiB/call. The reverse
+  (pre-image) payload block's declared sizes are capped the same way —
+  100 MiB per file, in a separate 1 GiB per-call sum — so a patch whose
+  pre-image file exceeds 100 MiB is refused even when the result is
+  smaller. New binary files
   are therefore limited to roughly 99 MiB by the compressed cap. Patches
   must be generated with `git format-patch --binary` (full-index payloads);
   `Binary files ... differ` sections without payloads are rejected. Large

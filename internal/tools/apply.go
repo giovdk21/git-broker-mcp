@@ -530,11 +530,14 @@ func parseAllPatches(commits []commitWork, foldCase bool) ([]*parsedPatch, error
 
 // checkBinaryResultCaps enforces the inflated-size caps on binary
 // sections: each section's result (file) size is capped per file and the
-// sizes are summed per call. Runs on the parsed patches before any
-// mutation, so an over-cap submission is rejected before git apply writes
-// anything to the worktree.
+// sizes are summed per call. The reverse (pre-image) block's declared
+// sizes are capped the same way, accounted in a separate per-call sum, so
+// a lying reverse header cannot drive unbounded inflation inside git
+// apply even though the broker never runs git apply -R. Runs on the
+// parsed patches before any mutation, so an over-cap submission is
+// rejected before git apply writes anything to the worktree.
 func checkBinaryResultCaps(parsed []*parsedPatch) error {
-	var total int64
+	var total, revTotal int64
 	for i, pp := range parsed {
 		for j, sec := range pp.sections {
 			if !sec.binary {
@@ -552,11 +555,25 @@ func checkBinaryResultCaps(parsed []*parsedPatch) error {
 				return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d section %d (%q): declared delta program size %d bytes exceeds the %d byte limit",
 					i+1, j+1, path, sec.binaryProgramSize, maxBinaryProgramBytes)}
 			}
+			if sec.binaryReverseResultSize > maxBinaryResultBytes {
+				return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d section %d (%q): reverse (pre-image) binary size %d bytes exceeds the %d byte per-file limit (%d MiB)",
+					i+1, j+1, path, sec.binaryReverseResultSize, maxBinaryResultBytes, maxBinaryResultBytes>>20)}
+			}
+			if sec.binaryReverseProgramSize > maxBinaryProgramBytes {
+				return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d section %d (%q): reverse declared delta program size %d bytes exceeds the %d byte limit",
+					i+1, j+1, path, sec.binaryReverseProgramSize, maxBinaryProgramBytes)}
+			}
 			total += sec.binaryResultSize
+			if sec.binaryReverseResultSize >= 0 {
+				revTotal += sec.binaryReverseResultSize
+			}
 		}
 	}
 	if total > maxTotalBinaryResultBytes {
 		return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("total binary result size %d bytes exceeds the %d byte per-call limit", total, maxTotalBinaryResultBytes)}
+	}
+	if revTotal > maxTotalBinaryResultBytes {
+		return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("total reverse (pre-image) binary size %d bytes exceeds the %d byte per-call limit", revTotal, maxTotalBinaryResultBytes)}
 	}
 	return nil
 }

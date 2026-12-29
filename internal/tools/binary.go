@@ -233,13 +233,18 @@ func binaryBlockHeader(line string) (kind string, n uint64, ok bool, err error) 
 // parseBinaryPayload parses the payload blocks following a "GIT binary
 // patch" line. It returns the FORWARD block's result size (the file size
 // that lands on disk when the section is applied) and declared program
-// size, plus the number of lines consumed. The reverse block (git apply
-// -R only) is structure-validated but never inflated. Parsing stops at
-// the format-patch signature line "-- " (left unconsumed for the section
-// parser) or at the end of the section. Anything unparseable is rejected
-// fail-closed.
-func parseBinaryPayload(lines []string) (resultSize, programSize int64, consumed int, err error) {
+// size, then the REVERSE block's declared result and program sizes (-1
+// when the section has no reverse block), plus the number of lines
+// consumed. The reverse block (git apply -R only, which the broker never
+// runs) is structure-validated and never inflated here; its declared sizes
+// are returned so the caller can cap them like the forward sizes — a lying
+// reverse header must not be able to drive unbounded inflation inside
+// git apply. Parsing stops at the format-patch signature line "-- " (left
+// unconsumed for the section parser) or at the end of the section.
+// Anything unparseable is rejected fail-closed.
+func parseBinaryPayload(lines []string) (resultSize, programSize, revResultSize, revProgramSize int64, consumed int, err error) {
 	resultSize, programSize = -1, -1
+	revResultSize, revProgramSize = -1, -1
 	i, block := 0, 0
 	for i < len(lines) {
 		line := lines[i]
@@ -252,13 +257,13 @@ func parseBinaryPayload(lines []string) (resultSize, programSize int64, consumed
 		}
 		kind, n, ok, herr := binaryBlockHeader(line)
 		if herr != nil {
-			return 0, 0, 0, herr
+			return 0, 0, 0, 0, 0, herr
 		}
 		if !ok {
-			return 0, 0, 0, fmt.Errorf("unexpected line %q in binary payload", line)
+			return 0, 0, 0, 0, 0, fmt.Errorf("unexpected line %q in binary payload", line)
 		}
 		if block >= 2 {
-			return 0, 0, 0, fmt.Errorf("too many binary payload blocks (want at most forward + reverse)")
+			return 0, 0, 0, 0, 0, fmt.Errorf("too many binary payload blocks (want at most forward + reverse)")
 		}
 		// Collect this block's payload lines: up to the blank separator,
 		// the signature, the next block header, or end of section.
@@ -272,17 +277,17 @@ func parseBinaryPayload(lines []string) (resultSize, programSize int64, consumed
 			j++
 		}
 		if len(payload) == 0 {
-			return 0, 0, 0, fmt.Errorf("binary block %q has no payload lines", line)
+			return 0, 0, 0, 0, 0, fmt.Errorf("binary block %q has no payload lines", line)
 		}
 		if err := validateBase85Lines(payload); err != nil {
-			return 0, 0, 0, fmt.Errorf("binary block %q payload: %v", line, err)
+			return 0, 0, 0, 0, 0, fmt.Errorf("binary block %q payload: %v", line, err)
+		}
+		v := int64(n)
+		if v < 0 {
+			return 0, 0, 0, 0, 0, fmt.Errorf("binary block size %d overflows int64", n)
 		}
 		if block == 0 {
 			// Forward block: determine the result size.
-			v := int64(n)
-			if v < 0 {
-				return 0, 0, 0, fmt.Errorf("binary block size %d overflows int64", n)
-			}
 			switch kind {
 			case "literal":
 				// N is the exact inflated (result) size; git verifies the
@@ -295,16 +300,32 @@ func parseBinaryPayload(lines []string) (resultSize, programSize int64, consumed
 				programSize = v
 				rs, rerr := deltaResultSize(payload)
 				if rerr != nil {
-					return 0, 0, 0, fmt.Errorf("delta block: %v", rerr)
+					return 0, 0, 0, 0, 0, fmt.Errorf("delta block: %v", rerr)
 				}
 				resultSize = rs
+			}
+		} else {
+			// Reverse block: capture the declared sizes so the caller
+			// can cap them like the forward sizes. The payload itself is
+			// never inflated here.
+			switch kind {
+			case "literal":
+				revResultSize = v
+				revProgramSize = 0
+			case "delta":
+				revProgramSize = v
+				rs, rerr := deltaResultSize(payload)
+				if rerr != nil {
+					return 0, 0, 0, 0, 0, fmt.Errorf("delta block: %v", rerr)
+				}
+				revResultSize = rs
 			}
 		}
 		block++
 		i = j
 	}
 	if block == 0 {
-		return 0, 0, 0, fmt.Errorf("GIT binary patch with no payload blocks")
+		return 0, 0, 0, 0, 0, fmt.Errorf("GIT binary patch with no payload blocks")
 	}
-	return resultSize, programSize, i, nil
+	return resultSize, programSize, revResultSize, revProgramSize, i, nil
 }
