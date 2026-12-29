@@ -261,7 +261,10 @@ python docs/reference-harness.py --url http://127.0.0.1:8765 \
 Pass `--base <sha-or-ref>` to replay an existing commit range `<base>..HEAD`
 instead of creating a demo commit. Most users can skip this step — it is meant
 for initial-setup confidence and troubleshooting. The full client contract
-lives in [docs/client-harness.md](docs/client-harness.md).
+lives in [docs/client-harness.md](docs/client-harness.md). The script is
+example code — a starting point you can adapt for your own checks, not the
+supported client; the supported client path is the git-broker-client skill
+and its `harness.py` script.
 
 ## How it works
 
