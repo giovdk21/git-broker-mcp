@@ -41,6 +41,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -185,6 +186,59 @@ func New(opts Options) (*Executor, error) {
 		FetchTimeout: fetchTimeout,
 		NoHooksDir:   noHooks,
 	}, nil
+}
+
+// MinGitVersion is the minimum git version the broker requires at startup:
+// delete_local_branch's content check uses `git merge-tree --write-tree`,
+// added in git 2.38 (ADR 0022).
+const MinGitVersion = "2.38"
+
+// parseGitVersion extracts (major, minor) from `git version` output, e.g.
+// "git version 2.39.2" or "git version 2.39.2.windows.1".
+func parseGitVersion(out string) (major, minor int, err error) {
+	fields := strings.Fields(out)
+	if len(fields) < 3 || fields[0] != "git" || fields[1] != "version" {
+		return 0, 0, fmt.Errorf("unparseable git version output %q", strings.TrimSpace(out))
+	}
+	parts := strings.Split(fields[2], ".")
+	if len(parts) < 2 {
+		return 0, 0, fmt.Errorf("unparseable git version %q", fields[2])
+	}
+	major, err = strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, 0, fmt.Errorf("unparseable git major version %q", parts[0])
+	}
+	minorStr := parts[1]
+	for i, r := range minorStr {
+		if r < '0' || r > '9' {
+			minorStr = minorStr[:i]
+			break
+		}
+	}
+	minor, err = strconv.Atoi(minorStr)
+	if err != nil {
+		return 0, 0, fmt.Errorf("unparseable git minor version %q", parts[1])
+	}
+	return major, minor, nil
+}
+
+// CheckMinVersion runs `git version` through the hardened executor and
+// fails loud when the resolved git is older than MinGitVersion, so an
+// unsupported host is refused at startup rather than mid-session.
+func (e *Executor) CheckMinVersion(ctx context.Context) error {
+	res, err := e.Git(ctx, e.Home, "version")
+	if err != nil {
+		return fmt.Errorf("gitx: run git version: %w", err)
+	}
+	major, minor, err := parseGitVersion(res.Stdout)
+	if err != nil {
+		return fmt.Errorf("gitx: %w", err)
+	}
+	wantMajor, wantMinor, _ := parseGitVersion("git version " + MinGitVersion)
+	if major < wantMajor || (major == wantMajor && minor < wantMinor) {
+		return fmt.Errorf("gitx: git >= %s required (found %d.%d); upgrade git on the broker host", MinGitVersion, major, minor)
+	}
+	return nil
 }
 
 // DefaultHomeDir returns the default broker-owned HOME: a home/ sibling of

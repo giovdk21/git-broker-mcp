@@ -183,14 +183,14 @@ func rewriteUnpushedIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[Rew
 		// old-value guard (optimistic concurrency: HEAD must not have moved).
 		ts := strings.ReplaceAll(time.Now().UTC().Format(time.RFC3339Nano), ":", "-")
 		backupRef := "refs/heads/backup/pre-identity-rewrite-" + ts
-		if _, err := d.git(ctx, repo, "update-ref", backupRef, oldTip); err != nil {
+		if _, err := d.git(ctx, repo, d.disarmArgs("update-ref", backupRef, oldTip)...); err != nil {
 			return nil, out, err
 		}
 		out.BackupRef = backupRef
 		if err := d.pruneBackupRefs(ctx, repo); err != nil {
 			d.Audit.Log(audit.Event{Token: tokenID, Repo: repo.ID, Tool: "backup_prune", Status: "error", Error: err.Error()})
 		}
-		if _, err := d.git(ctx, repo, "update-ref", "refs/heads/"+branch, newTip, oldTip); err != nil {
+		if _, err := d.git(ctx, repo, d.disarmArgs("update-ref", "refs/heads/"+branch, newTip, oldTip)...); err != nil {
 			return nil, out, err
 		}
 		out.Note = "rewritten; commit shas changed (trees, dates and messages preserved) — clients should re-verify with verify/pull"

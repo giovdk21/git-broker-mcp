@@ -361,6 +361,7 @@ type advancedState struct {
 	GitTimeoutSeconds       int      `json:"git_timeout_seconds,omitempty"`
 	GitFetchTimeoutSeconds  int      `json:"git_fetch_timeout_seconds,omitempty"`
 	GitFetchThrottleSeconds int      `json:"git_fetch_throttle_seconds,omitempty"`
+	GitFetchPrune           *bool    `json:"git_fetch_prune,omitempty"`
 	GHBinary                string   `json:"gh_binary,omitempty"`
 	GLABBinary              string   `json:"glab_binary,omitempty"`
 	MergeMethod             string   `json:"merge_method,omitempty"`
@@ -407,6 +408,7 @@ func pushStateOf(p *config.PushRules) *pushState {
 }
 
 func advancedOf(cfg *config.Config) advancedState {
+	fetchPrune := cfg.Git.FetchPruneOr()
 	return advancedState{
 		Listen:                  cfg.Server.Listen,
 		Endpoint:                cfg.Server.Endpoint,
@@ -422,6 +424,7 @@ func advancedOf(cfg *config.Config) advancedState {
 		GitTimeoutSeconds:       cfg.Git.TimeoutSeconds,
 		GitFetchTimeoutSeconds:  cfg.Git.FetchTimeoutSeconds,
 		GitFetchThrottleSeconds: cfg.Git.FetchThrottleSeconds,
+		GitFetchPrune:           &fetchPrune,
 		GHBinary:                cfg.Forge.GHBinary,
 		GLABBinary:              cfg.Forge.GLABBinary,
 		MergeMethod:             cfg.Forge.MergeMethod,
@@ -611,6 +614,19 @@ func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {
 	cfg.Git.TimeoutSeconds = req.Advanced.GitTimeoutSeconds
 	cfg.Git.FetchTimeoutSeconds = req.Advanced.GitFetchTimeoutSeconds
 	cfg.Git.FetchThrottleSeconds = req.Advanced.GitFetchThrottleSeconds
+	// fetch_prune defaults to true: keep the file clean by omitting the key
+	// when the editor's value is the default, and pin an explicit false only
+	// when the operator opted out. A nil field (omitted from the save
+	// request, e.g. a stale cached page) leaves the configured value
+	// untouched rather than pinning the zero value.
+	if req.Advanced.GitFetchPrune != nil {
+		if *req.Advanced.GitFetchPrune {
+			cfg.Git.FetchPrune = nil
+		} else {
+			v := false
+			cfg.Git.FetchPrune = &v
+		}
+	}
 	cfg.Forge.GHBinary = req.Advanced.GHBinary
 	cfg.Forge.GLABBinary = req.Advanced.GLABBinary
 	cfg.Forge.MergeMethod = req.Advanced.MergeMethod

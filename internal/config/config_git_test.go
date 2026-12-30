@@ -38,6 +38,21 @@ func TestGitConfigDefaults(t *testing.T) {
 	if g.Timeout() != 5*time.Second || g.FetchTimeout() != time.Minute || g.FetchThrottle() != 10*time.Second {
 		t.Errorf("configured values not respected: %s %s %s", g.Timeout(), g.FetchTimeout(), g.FetchThrottle())
 	}
+
+	// fetch_prune defaults to true; an explicit false opts out.
+	if !g.FetchPruneOr() {
+		t.Error("FetchPruneOr() = false on zero config, want true (default)")
+	}
+	no := false
+	g = GitConfig{FetchPrune: &no}
+	if g.FetchPruneOr() {
+		t.Error("FetchPruneOr() = true with explicit false, want false")
+	}
+	yes := true
+	g = GitConfig{FetchPrune: &yes}
+	if !g.FetchPruneOr() {
+		t.Error("FetchPruneOr() = false with explicit true, want true")
+	}
 }
 
 func TestGitConfigValidation(t *testing.T) {

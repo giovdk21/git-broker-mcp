@@ -147,6 +147,11 @@ type GitConfig struct {
 	// FetchThrottleSeconds is the minimum interval between fetches of one
 	// repo (default 30); faster repeat calls are answered from cached state.
 	FetchThrottleSeconds int `json:"fetch_throttle_seconds,omitempty"`
+	// FetchPrune is the default for the fetch tool's prune input: when true
+	// (the default), fetch runs git fetch --prune and remote-tracking refs
+	// for branches deleted on origin are removed. Nil means the default
+	// (true); the tool input overrides it per call.
+	FetchPrune *bool `json:"fetch_prune,omitempty"`
 }
 
 // Default git executor settings.
@@ -178,6 +183,16 @@ func (g GitConfig) FetchThrottle() time.Duration {
 		return DefaultGitFetchThrottle
 	}
 	return time.Duration(g.FetchThrottleSeconds) * time.Second
+}
+
+// FetchPruneOr returns the configured fetch prune default, or true when
+// unconfigured: fetch prunes stale remote-tracking refs unless the operator
+// opts out.
+func (g GitConfig) FetchPruneOr() bool {
+	if g.FetchPrune == nil {
+		return true
+	}
+	return *g.FetchPrune
 }
 
 // ForgeConfig configures the merge-tier forge CLIs (internal/forge): gh for

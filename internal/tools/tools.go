@@ -53,6 +53,10 @@ type Deps struct {
 	// defaults for merge_pr ("" means "merge").
 	DefaultMergeMethod       string
 	DefaultMergeDeleteBranch bool
+	// DefaultFetchPrune is the git config fetch_prune default for the fetch
+	// tool's prune input; nil means the built-in default (true: fetch prunes
+	// stale remote-tracking refs).
+	DefaultFetchPrune *bool
 
 	// DataPlane is the out-of-band upload/download plane. Nil in
 	// old fixtures: tools that need it fail with a clear error and the
@@ -308,7 +312,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "fetch",
-		Description: "Fetch origin, updating remote-tracking refs only (safe at read tier). Rate-limited per repo; throttled calls return cached state. Requires the read tier.",
+		Description: "Fetch origin, updating remote-tracking refs only (safe at read tier). By default prunes remote-tracking refs for branches deleted on origin (git fetch --prune); set prune=false to keep stale refs. Rate-limited per repo; throttled calls return cached state. Requires the read tier.",
 	}, withGuard(d, tokenID, "fetch", acl.TierRead,
 		func(in FetchInput) string { return in.Repo },
 		nil,
@@ -394,7 +398,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "pull",
-		Description: "Downstream sync: returns the new host head/tree shas plus a single-use download URL for the patch (git diff --binary) between the client's last-known host sha (base_sha) and the current branch tip. Stream the patch to disk, apply locally with git apply, commit, and verify the tree sha. Read-only on the host; call fetch first for the latest remote state. Requires the read tier.",
+		Description: "Downstream sync: returns the new host head/tree shas plus a single-use download URL for the patch (git diff --binary) between the client's last-known host sha (base_sha) and the current branch tip. Stream the patch to disk, apply locally with git apply, commit, and verify the tree sha. Read-only on the host; the diff is against the LOCAL branch tip — after a forge-side merge, call fetch then sync_branch first (behind > 0 in the response means the local branch lags its upstream tracking ref). Requires the read tier.",
 	}, withGuard(d, tokenID, "pull", acl.TierRead,
 		func(in PullInput) string { return in.Repo },
 		func(in PullInput) map[string]any {
@@ -429,6 +433,22 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 			return map[string]any{"branch": in.Branch, "base_ref": in.BaseRef}
 		},
 		createBranchTool(d, tokenID)))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "sync_branch",
+		Description: "Fast-forward a host-local branch to its upstream tracking ref — the repair when a forge-side merge (via merge_pr or a human on the web UI) left the local branch stale. Call fetch first so the tracking ref is current. Fast-forward only: refuses when the branch has diverged (ahead and behind) or when the host worktree is dirty (branch checked out). Mutates the host clone only, never origin. Requires the read+commit tier.",
+	}, withGuard(d, tokenID, "sync_branch", acl.TierCommit,
+		func(in SyncBranchInput) string { return in.Repo },
+		func(in SyncBranchInput) map[string]any { return map[string]any{"branch": in.Branch} },
+		syncBranchTool(d, tokenID)))
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "delete_local_branch",
+		Description: "Delete a LOCAL branch on the host clone — never touches origin. Guarded: refuses the checked-out branch, the default branch, broker backup refs, and any branch whose content is not contained in the repo's default branch (verified by a trial merge against origin/<default>, or the local default for repos without origin — call fetch first so the tracking ref is current). Deletion is reflog-recoverable. Requires the read+commit tier.",
+	}, withGuard(d, tokenID, "delete_local_branch", acl.TierCommit,
+		func(in DeleteLocalBranchInput) string { return in.Repo },
+		func(in DeleteLocalBranchInput) map[string]any { return map[string]any{"branch": in.Branch} },
+		deleteLocalBranchTool(d, tokenID)))
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "set_repo_identity",
@@ -504,7 +524,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "merge_pr",
-		Description: "Merge a PR/MR with an explicit method (merge, squash, or rebase; default from the broker's forge.merge_method config). Source-branch deletion is opt-in (forge.delete_branch config or the delete_branch input). Merges immediately. Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read+commit+push+merge tier.",
+		Description: "Merge a PR/MR with an explicit method (merge, squash, or rebase; default from the broker's forge.merge_method config). Source-branch deletion is controlled by the forge.delete_branch config or the delete_branch input, always passed as an explicit value to the forge CLI (--delete-branch=true|false for gh, --remove-source-branch=true|false for glab). Note: GitHub's repo setting 'Automatically delete head branches' is server-side and can still delete the branch even when delete_branch is false. Merges immediately. Works on GitHub and GitLab repos, routed by the repo's origin. Requires the read+commit+push+merge tier.",
 	}, withGuard(d, tokenID, "merge_pr", acl.TierMerge,
 		func(in MergePRInput) string { return in.Repo },
 		func(in MergePRInput) map[string]any {

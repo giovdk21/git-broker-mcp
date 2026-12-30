@@ -60,6 +60,9 @@ type PullOutput struct {
 	HeadTreeSHA   string        `json:"head_tree_sha" jsonschema:"Current host branch tip tree sha — the content identity to verify against after applying the patch."`
 	Changed       bool          `json:"changed" jsonschema:"True when the branch tip moved since base_sha."`
 	CommitsBehind int           `json:"commits_behind" jsonschema:"Host commits between base_sha and the branch tip."`
+	Upstream      string        `json:"upstream,omitempty" jsonschema:"Upstream tracking ref of the branch, when it has one."`
+	Ahead         int           `json:"ahead" jsonschema:"Commits the host branch is ahead of its upstream tracking ref."`
+	Behind        int           `json:"behind" jsonschema:"Commits the host branch is behind its upstream tracking ref — >0 means the local branch lags origin (e.g. after a forge-side merge): call fetch then sync_branch to update it."`
 	Download      *DownloadInfo `json:"download,omitempty" jsonschema:"Single-use download URL for the patch (present when changed). Stream it to disk, apply with git apply, commit, and verify the tree sha matches head_tree_sha."`
 }
 
@@ -67,8 +70,9 @@ type PullOutput struct {
 // data plane: the diff between the client's last-known host state (base_sha)
 // and the current host branch tip. The broker never sends commit objects —
 // one-way submission is preserved. Pull is read-only on the host (a diff
-// between two commits); call fetch first when the latest remote state is
-// wanted.
+// between two commits) and diffs against the LOCAL branch tip: after a
+// forge-side merge the local branch lags its upstream tracking ref (reported
+// as behind > 0) until the client runs fetch then sync_branch.
 func pullTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PullInput, PullOutput] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in PullInput) (*mcp.CallToolResult, PullOutput, error) {
 		var out PullOutput
@@ -95,6 +99,28 @@ func pullTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PullInput, PullOutput]
 		out.Branch = in.Branch
 		out.BaseSHA = in.BaseSHA
 		out.HeadSHA = head
+
+		// Report divergence vs the upstream tracking ref when the branch has
+		// one, so a local branch left stale by a forge-side merge is visible
+		// instead of silently serving old content. Skipped when the branch
+		// has no upstream (e.g. local-only repos).
+		if ures, err := d.git(ctx, repo, "rev-parse", "--abbrev-ref", in.Branch+"@{upstream}"); err == nil {
+			upstream := trimLine(ures.Stdout)
+			out.Upstream = upstream
+			// Resolve the upstream to a sha before comparing (same pattern as
+			// sync_branch): the short name re-resolves via dwim rules on use
+			// and could in principle hit a different ref than the one
+			// @{upstream} pointed at. head is already resolved above.
+			if us, err := d.git(ctx, repo, "rev-parse", "--verify", upstream+"^{commit}"); err == nil {
+				if cres, err := d.git(ctx, repo, "rev-list", "--count", "--left-right", head+"..."+trimLine(us.Stdout)); err == nil {
+					fields := strings.Fields(cres.Stdout)
+					if len(fields) == 2 {
+						out.Ahead, _ = strconv.Atoi(fields[0])
+						out.Behind, _ = strconv.Atoi(fields[1])
+					}
+				}
+			}
+		}
 		// Derive the tree from the resolved head sha, not the mutable
 		// branch ref, so head_sha and head_tree_sha always describe the
 		// same commit even if an operator moves the ref concurrently.

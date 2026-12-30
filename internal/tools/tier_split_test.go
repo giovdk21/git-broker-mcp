@@ -260,6 +260,8 @@ func TestTierSplitReadTier(t *testing.T) {
 	}))
 	f.requireDenied(t, cs, "create_branch", tierArgs(map[string]any{"branch": "feature/x"}))
 	f.requireDenied(t, cs, "switch_branch", tierArgs(map[string]any{"branch": "main"}))
+	f.requireDenied(t, cs, "sync_branch", tierArgs(map[string]any{"branch": "main"}))
+	f.requireDenied(t, cs, "delete_local_branch", tierArgs(map[string]any{"branch": "main"}))
 	f.requireDenied(t, cs, "set_repo_identity", tierArgs(map[string]any{"name": "A U", "email": "a@example.com", "confirm": true}))
 	f.requireDenied(t, cs, "rewrite_unpushed_identity", tierArgs(map[string]any{"confirm": false}))
 
@@ -319,6 +321,14 @@ func TestTierSplitCommitTier(t *testing.T) {
 	// rewrite_unpushed_identity plan mode passes the guard (no mutation;
 	// the fixture has no unpushed commits, so it returns an empty plan).
 	f.requireAllowed(t, cs, "rewrite_unpushed_identity", tierArgs(map[string]any{"confirm": false}))
+
+	// sync_branch passes the guard (the fixture's main has no upstream
+	// configured, so the handler errors after the ACL check — not authz).
+	f.requireAllowed(t, cs, "sync_branch", tierArgs(map[string]any{"branch": "main"}))
+
+	// delete_local_branch passes the guard (refuses main as the default
+	// branch after the ACL check — not authz).
+	f.requireAllowed(t, cs, "delete_local_branch", tierArgs(map[string]any{"branch": "main"}))
 
 	// apply_commits passes the ACL guard. With base_sha = current HEAD and a
 	// well-formed (empty-tree) patch metadata list, step 1 returns

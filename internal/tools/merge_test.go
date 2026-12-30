@@ -487,7 +487,7 @@ func TestMergePRArgvAndDefaults(t *testing.T) {
 	if out.Method != "squash" || !out.DeleteBranch {
 		t.Errorf("out = %+v", out)
 	}
-	if got := callArgv(t, ghDir, 1); got != "pr merge 5 --squash --delete-branch -R org/app" {
+	if got := callArgv(t, ghDir, 1); got != "pr merge 5 --squash --delete-branch=true -R org/app" {
 		t.Errorf("gh argv = %q", got)
 	}
 
@@ -501,7 +501,7 @@ func TestMergePRArgvAndDefaults(t *testing.T) {
 	if out.Method != "rebase" || out.DeleteBranch {
 		t.Errorf("out = %+v", out)
 	}
-	if got := callArgv(t, ghDir, 2); got != "pr merge 5 --rebase -R org/app" {
+	if got := callArgv(t, ghDir, 2); got != "pr merge 5 --rebase --delete-branch=false -R org/app" {
 		t.Errorf("gh override argv = %q", got)
 	}
 
@@ -512,7 +512,7 @@ func TestMergePRArgvAndDefaults(t *testing.T) {
 	if _, err := callTool(t, mergePRTool(d, "merger"), MergePRInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Number: 7}); err != nil {
 		t.Fatalf("merge glab: %v", err)
 	}
-	if got := callArgv(t, glabDir, 1); got != "mr merge 7 --yes --auto-merge=false -R group/sub/repo" {
+	if got := callArgv(t, glabDir, 1); got != "mr merge 7 --yes --auto-merge=false --remove-source-branch=false -R group/sub/repo" {
 		t.Errorf("glab argv = %q", got)
 	}
 
@@ -521,8 +521,18 @@ func TestMergePRArgvAndDefaults(t *testing.T) {
 	if _, err := callTool(t, mergePRTool(d, "merger"), MergePRInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Number: 7, Method: "squash", DeleteBranch: &yes}); err != nil {
 		t.Fatalf("merge glab override: %v", err)
 	}
-	if got := callArgv(t, glabDir, 2); got != "mr merge 7 --yes --auto-merge=false --squash --remove-source-branch -R group/sub/repo" {
+	if got := callArgv(t, glabDir, 2); got != "mr merge 7 --yes --auto-merge=false --squash --remove-source-branch=true -R group/sub/repo" {
 		t.Errorf("glab override argv = %q", got)
+	}
+
+	// glab rebase method maps to --rebase (locks the argv; merge behavior
+	// itself is the forge's). This case was previously untested.
+	fakecli.WriteResp(t, glabDir, 3, "", "", 0)
+	if _, err := callTool(t, mergePRTool(d, "merger"), MergePRInput{repoInput: repoInput{Repo: "gitlab.com/group/sub/repo"}, Number: 7, Method: "rebase"}); err != nil {
+		t.Fatalf("merge glab rebase: %v", err)
+	}
+	if got := callArgv(t, glabDir, 3); got != "mr merge 7 --yes --auto-merge=false --rebase --remove-source-branch=false -R group/sub/repo" {
+		t.Errorf("glab rebase argv = %q", got)
 	}
 }
 

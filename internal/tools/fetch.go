@@ -13,6 +13,10 @@ import (
 // FetchInput is the input for the fetch tool.
 type FetchInput struct {
 	repoInput
+	// Prune overrides the broker's git.fetch_prune config default for this
+	// call: when true (the default), remote-tracking refs for branches
+	// deleted on origin are removed.
+	Prune *bool `json:"prune,omitempty" jsonschema:"Prune remote-tracking refs for branches deleted on origin. Default: the broker's git.fetch_prune config (true)."`
 }
 
 // FetchOutput is the result of the fetch tool.
@@ -20,6 +24,7 @@ type FetchOutput struct {
 	Throttled         bool   `json:"throttled" jsonschema:"True when the call was answered from cached state because of the fetch throttle"`
 	FetchedAt         string `json:"fetched_at,omitempty" jsonschema:"RFC 3339 timestamp of this fetch (or of the last fetch when throttled)"`
 	RetryAfterSeconds int    `json:"retry_after_seconds,omitempty" jsonschema:"Seconds until another fetch of this repo is allowed (when throttled)"`
+	Pruned            bool   `json:"pruned" jsonschema:"Whether this fetch pruned remote-tracking refs for branches deleted on origin (the effective prune setting)"`
 	Message           string `json:"message" jsonschema:"Human-readable summary"`
 }
 
@@ -62,7 +67,9 @@ func (t *FetchThrottle) record(repoID string, now time.Time) {
 }
 
 // fetch runs git fetch origin (remote-tracking refs only — safe at read
-// tier) under the per-repo throttle, with the longer fetch timeout.
+// tier) under the per-repo throttle, with the longer fetch timeout. Prune
+// defaults to on (git.fetch_prune config, tool input overrides): refs for
+// branches deleted on origin are removed unless explicitly kept.
 func fetchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[FetchInput, FetchOutput] {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in FetchInput) (*mcp.CallToolResult, FetchOutput, error) {
 		var out FetchOutput
@@ -79,6 +86,21 @@ func fetchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[FetchInput, FetchOutp
 			return nil, out, &gitx.Error{Code: CodeNoRemote, Message: "repo has no origin remote on the host; fetch is unavailable (add an origin remote to enable sync)"}
 		}
 
+		// Resolve the effective prune setting BEFORE the throttle check so
+		// throttled responses also report it (the field documents the
+		// effective setting, not whether this call ran a fetch). Tool input
+		// overrides the git.fetch_prune config default, which overrides the
+		// built-in default (true). An explicit flag is always passed so the
+		// operator's own git config cannot silently change the behavior.
+		prune := true
+		if d.DefaultFetchPrune != nil {
+			prune = *d.DefaultFetchPrune
+		}
+		if in.Prune != nil {
+			prune = *in.Prune
+		}
+		out.Pruned = prune
+
 		if d.Fetch != nil {
 			allowed, retryAfter, last := d.Fetch.allow(repo.ID)
 			if !allowed {
@@ -94,7 +116,11 @@ func fetchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[FetchInput, FetchOutp
 
 		// Fetch progress goes to stderr; it is deliberately not returned —
 		// it can echo the origin URL, which may embed credentials.
-		if _, err := d.gitTimeout(ctx, repo, d.Git.FetchTimeout, "fetch", "origin"); err != nil {
+		flag := "--no-prune"
+		if prune {
+			flag = "--prune"
+		}
+		if _, err := d.gitTimeout(ctx, repo, d.Git.FetchTimeout, "fetch", flag, "origin"); err != nil {
 			return nil, out, err
 		}
 		now := time.Now()
@@ -102,7 +128,11 @@ func fetchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[FetchInput, FetchOutp
 			d.Fetch.record(repo.ID, now)
 		}
 		out.FetchedAt = now.UTC().Format(time.RFC3339)
-		out.Message = "fetched origin; remote-tracking refs updated"
+		if prune {
+			out.Message = "fetched origin with --prune; remote-tracking refs updated, stale refs removed"
+		} else {
+			out.Message = "fetched origin with --no-prune; remote-tracking refs updated, stale refs kept"
+		}
 		return nil, out, nil
 	}
 }

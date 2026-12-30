@@ -324,6 +324,8 @@
         <input id="adv-git-fetch-timeout" type="number" min="0">
         <label for="adv-git-throttle">git.fetch_throttle_seconds</label>
         <input id="adv-git-throttle" type="number" min="0">
+        <label for="adv-git-fetch-prune">git.fetch_prune</label>
+        <span><input id="adv-git-fetch-prune" type="checkbox"> prune remote-tracking refs for branches deleted on origin (default on)</span>
         <label for="adv-gh-binary">forge.gh_binary</label>
         <input id="adv-gh-binary" type="text" spellcheck="false" placeholder="optional absolute path">
         <label for="adv-glab-binary">forge.glab_binary</label>
@@ -934,7 +936,8 @@ const ADV_IDS = {
   audit_path: 'adv-audit-path', max_depth: 'adv-max-depth', exclude: 'adv-exclude',
   git_binary: 'adv-git-binary', git_home_dir: 'adv-git-home',
   git_timeout_seconds: 'adv-git-timeout', git_fetch_timeout_seconds: 'adv-git-fetch-timeout',
-  git_fetch_throttle_seconds: 'adv-git-throttle', gh_binary: 'adv-gh-binary',
+  git_fetch_throttle_seconds: 'adv-git-throttle', git_fetch_prune: 'adv-git-fetch-prune',
+  gh_binary: 'adv-gh-binary',
   glab_binary: 'adv-glab-binary', merge_method: 'adv-merge-method',
   delete_branch: 'adv-delete-branch', forge_timeout_seconds: 'adv-forge-timeout',
 };
@@ -968,6 +971,7 @@ function readAdvanced() {
     git_timeout_seconds: num('adv-git-timeout'),
     git_fetch_timeout_seconds: num('adv-git-fetch-timeout'),
     git_fetch_throttle_seconds: num('adv-git-throttle'),
+    git_fetch_prune: $('adv-git-fetch-prune').checked,
     gh_binary: $('adv-gh-binary').value.trim(),
     glab_binary: $('adv-glab-binary').value.trim(),
     merge_method: $('adv-merge-method').value,

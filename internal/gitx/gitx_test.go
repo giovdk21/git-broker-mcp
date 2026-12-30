@@ -606,3 +606,44 @@ func TestDefaultHomeDir(t *testing.T) {
 		t.Errorf("New default home = %q, DefaultHomeDir = %q", gx.Home, want)
 	}
 }
+
+func TestParseGitVersion(t *testing.T) {
+	cases := []struct {
+		in           string
+		major, minor int
+		wantErr      bool
+	}{
+		{"git version 2.39.2", 2, 39, false},
+		{"git version 2.38.0", 2, 38, false},
+		{"git version 2.39.2.windows.1", 2, 39, false},
+		{"git version 2.38.0.rc0", 2, 38, false},
+		{"git version 3.0.0", 3, 0, false},
+		{"git version 2.38\n", 2, 38, false},
+		{"garbage", 0, 0, true},
+		{"git version 2", 0, 0, true},
+		{"git version x.y", 0, 0, true},
+	}
+	for _, c := range cases {
+		major, minor, err := parseGitVersion(c.in)
+		if c.wantErr {
+			if err == nil {
+				t.Errorf("parseGitVersion(%q): want error, got %d.%d", c.in, major, minor)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("parseGitVersion(%q): %v", c.in, err)
+			continue
+		}
+		if major != c.major || minor != c.minor {
+			t.Errorf("parseGitVersion(%q) = %d.%d, want %d.%d", c.in, major, minor, c.major, c.minor)
+		}
+	}
+}
+
+func TestCheckMinVersion(t *testing.T) {
+	ex := newTestExecutor(t)
+	if err := ex.CheckMinVersion(context.Background()); err != nil {
+		t.Fatalf("dev machine git should satisfy the %s floor: %v", MinGitVersion, err)
+	}
+}

@@ -422,6 +422,13 @@ func runServe(args []string) int {
 		return 1
 	}
 
+	// Git floor (ADR 0022): delete_local_branch needs `git merge-tree
+	// --write-tree` (git ≥ 2.38). Fail loud at startup rather than mid-session.
+	if err := executor.CheckMinVersion(context.Background()); err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: %v\n", err)
+		return 1
+	}
+
 	// Forge CLIs (gh/glab) for the merge tier and forge extras. Binary
 	// resolution is lazy per CLI, so a missing gh never blocks a
 	// GitLab-only broker. Auth is inherited from the host CLIs' config
@@ -498,6 +505,7 @@ func runServe(args []string) int {
 		Forge:                    forgeExec,
 		DefaultMergeMethod:       cfg.Forge.MergeMethodOr(),
 		DefaultMergeDeleteBranch: cfg.Forge.DeleteBranch,
+		DefaultFetchPrune:        cfg.Git.FetchPrune,
 	})
 
 	// The handler dispatches between the MCP endpoint and the data-plane

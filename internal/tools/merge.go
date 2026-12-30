@@ -648,9 +648,13 @@ func mergePRTool(d *Deps, tokenID string) mcp.ToolHandlerFor[MergePRInput, Merge
 		switch cli {
 		case forge.CLIGH:
 			args = []string{"pr", "merge", n, "--" + method}
-			if deleteBranch {
-				args = append(args, "--delete-branch")
-			}
+			// Always pass an explicit value: bare --delete-branch means
+			// =true and =false is identical to omitting the flag, but the
+			// explicit form keeps the broker's intent visible in argv/audit
+			// and symmetric with glab. Note: GitHub's repo-level
+			// "Automatically delete head branches" setting is server-side
+			// and wins even over an explicit =false (cli/cli#11508).
+			args = append(args, "--delete-branch="+strconv.FormatBool(deleteBranch))
 		case forge.CLIGLab:
 			// --auto-merge=false: merge immediately, matching gh pr merge
 			// semantics, instead of glab's default "merge when pipeline
@@ -662,9 +666,11 @@ func mergePRTool(d *Deps, tokenID string) mcp.ToolHandlerFor[MergePRInput, Merge
 			case "rebase":
 				args = append(args, "--rebase")
 			}
-			if deleteBranch {
-				args = append(args, "--remove-source-branch")
-			}
+			// Always pass an explicit value so the broker's intent is
+			// unambiguous in argv/audit; how the flag interacts with the
+			// project's "delete source branch by default" setting is
+			// GitLab's documented behavior (see the glab mr merge docs).
+			args = append(args, "--remove-source-branch="+strconv.FormatBool(deleteBranch))
 		}
 		if _, err := d.Forge.Run(ctx, repo, cli, args...); err != nil {
 			return nil, out, err

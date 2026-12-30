@@ -595,7 +595,7 @@ func TestFetchTool(t *testing.T) {
 	d := newReadDeps(t, root, map[string]string{"no-remote/org/app": "read"}, 200*time.Millisecond)
 
 	// First fetch succeeds and creates remote-tracking refs.
-	out, err := callTool(t, fetchTool(d, "reader"), FetchInput{ri("no-remote/org/app")})
+	out, err := callTool(t, fetchTool(d, "reader"), FetchInput{repoInput: ri("no-remote/org/app")})
 	if err != nil {
 		t.Fatalf("fetch: %v", err)
 	}
@@ -610,7 +610,7 @@ func TestFetchTool(t *testing.T) {
 	}
 
 	// Immediate second fetch is throttled.
-	out, err = callTool(t, fetchTool(d, "reader"), FetchInput{ri("no-remote/org/app")})
+	out, err = callTool(t, fetchTool(d, "reader"), FetchInput{repoInput: ri("no-remote/org/app")})
 	if err != nil {
 		t.Fatalf("fetch 2: %v", err)
 	}
@@ -619,6 +619,9 @@ func TestFetchTool(t *testing.T) {
 	}
 	if out.RetryAfterSeconds < 1 {
 		t.Errorf("retry_after = %d, want >= 1", out.RetryAfterSeconds)
+	}
+	if !out.Pruned {
+		t.Error("throttled fetch should still report the effective prune setting (true)")
 	}
 
 	// After the throttle window, fetch runs again and picks up new upstream
@@ -629,7 +632,7 @@ func TestFetchTool(t *testing.T) {
 	oldSha := gitOut(t, workDir, "rev-parse", "refs/remotes/origin/main")
 
 	time.Sleep(250 * time.Millisecond)
-	out, err = callTool(t, fetchTool(d, "reader"), FetchInput{ri("no-remote/org/app")})
+	out, err = callTool(t, fetchTool(d, "reader"), FetchInput{repoInput: ri("no-remote/org/app")})
 	if err != nil {
 		t.Fatalf("fetch 3: %v", err)
 	}
@@ -639,6 +642,56 @@ func TestFetchTool(t *testing.T) {
 	newSha := gitOut(t, workDir, "rev-parse", "refs/remotes/origin/main")
 	if newSha == oldSha {
 		t.Error("remote-tracking ref did not move after upstream push + fetch")
+	}
+
+	// Prune: a branch deleted on origin disappears from remote-tracking
+	// refs on the next default fetch, but is kept with prune=false.
+	gitOut(t, cloneDir, "checkout", "-b", "feature")
+	writeFile(t, cloneDir, "feature.txt", "feature\n")
+	commitAll(t, cloneDir, "feature work")
+	gitOut(t, cloneDir, "push", "-u", "origin", "feature")
+	gitOut(t, cloneDir, "checkout", "main")
+
+	time.Sleep(250 * time.Millisecond)
+	out, err = callTool(t, fetchTool(d, "reader"), FetchInput{repoInput: ri("no-remote/org/app")})
+	if err != nil {
+		t.Fatalf("fetch feature: %v", err)
+	}
+	if !out.Pruned {
+		t.Error("default fetch not pruned")
+	}
+	if got := gitOut(t, workDir, "for-each-ref", "refs/remotes/origin/feature"); got == "" {
+		t.Error("no remote-tracking ref for feature after fetch")
+	}
+
+	// Delete the branch on origin (via the other clone).
+	gitOut(t, cloneDir, "push", "origin", "--delete", "feature")
+
+	// prune=false keeps the stale tracking ref.
+	no := false
+	time.Sleep(250 * time.Millisecond)
+	out, err = callTool(t, fetchTool(d, "reader"), FetchInput{repoInput: ri("no-remote/org/app"), Prune: &no})
+	if err != nil {
+		t.Fatalf("fetch no-prune: %v", err)
+	}
+	if out.Pruned {
+		t.Error("prune=false fetch reports pruned")
+	}
+	if got := gitOut(t, workDir, "for-each-ref", "refs/remotes/origin/feature"); got == "" {
+		t.Error("stale tracking ref wrongly pruned with prune=false")
+	}
+
+	// The default fetch prunes it.
+	time.Sleep(250 * time.Millisecond)
+	out, err = callTool(t, fetchTool(d, "reader"), FetchInput{repoInput: ri("no-remote/org/app")})
+	if err != nil {
+		t.Fatalf("fetch prune: %v", err)
+	}
+	if !out.Pruned {
+		t.Error("default fetch not pruned (2)")
+	}
+	if got := gitOut(t, workDir, "for-each-ref", "refs/remotes/origin/feature"); got != "" {
+		t.Error("stale tracking ref not pruned by default fetch")
 	}
 }
 
