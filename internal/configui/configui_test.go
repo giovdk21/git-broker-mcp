@@ -271,6 +271,12 @@ func TestPageRendersLoadedConfig(t *testing.T) {
 			t.Errorf("page HTML contains secret %q", secret)
 		}
 	}
+	if !strings.Contains(html, "$('saved-banner').hidden = false;") {
+		t.Error("successful save does not show the saved banner")
+	}
+	if !strings.Contains(html, "$('idle-extend').hidden = true;") {
+		t.Error("successful save does not hide the Extend session button")
+	}
 }
 
 func TestSaveRoundTrip(t *testing.T) {

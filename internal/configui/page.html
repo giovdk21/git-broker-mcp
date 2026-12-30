@@ -1021,6 +1021,7 @@ $('save-btn').addEventListener('click', async () => {
     await api('api/save', req);
     state.saved = true;
     $('saved-banner').hidden = false;
+    $('idle-extend').hidden = true;
     updateSaveBar();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   } catch (e) {
