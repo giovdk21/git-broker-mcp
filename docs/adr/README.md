@@ -31,3 +31,5 @@ the index.
 | [0018](0018-backup-snapshot-namespace-and-retention.md) | Backup snapshot namespace is broker-internal, with bounded retention | accepted |
 | [0019](0019-host-qualified-repo-ids.md) | Repo IDs are host-qualified (`host/slug`), with a reserved `no-remote` qualifier for local repos | accepted |
 | [0020](0020-identity-tools-opt-in.md) | Identity tools are opt-in (`identity_tools.enabled`, default false) | accepted |
+| [0021](0021-fetch-prune-default.md) | Fetch prunes remote-tracking refs by default | accepted |
+| [0022](0022-branch-lifecycle-tools.md) | Branch-lifecycle tools: `sync_branch` and `delete_local_branch` at commit tier | accepted |
