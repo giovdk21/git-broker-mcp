@@ -69,6 +69,32 @@ Minimal example:
 | `archive.max_entries` | `100000` | Maximum tar entries accepted on archive extraction (files, directories, symlinks and metadata headers alike) |
 | `identity_tools.enabled` | `false` | Gates `set_repo_identity` / `rewrite_unpushed_identity` (config editor, General section); takes effect after a broker restart |
 
+## Rotating a token secret
+
+On the broker host, rotate an existing token from the terminal:
+
+```sh
+git-broker-mcp rotate-token --config-file /path/to/config.json <token-id>
+```
+
+The config file must already exist; the command never creates it. The token ID
+must match exactly. After a default-No confirmation, the command generates 16
+random bytes (32 lowercase hex characters, matching new tokens in the config
+editor), validates and saves the config atomically through the normal `0600`
+temp-file-and-rename path, and prints the new secret only after the save
+succeeds. A `config_token_rotate` audit event records the token ID, never the
+old or new secret.
+
+The config editor offers the same operation through the **rotate** button on
+an existing token. Confirmation stages a replacement in the page's client-side
+state without adding a server endpoint. The secret remains masked; reveal and
+copy it **before** saving. Saving validates and atomically writes the replacement
+and records the same token-ID-only rotation audit event.
+
+Rotation does not hot-reload the broker. The old secret remains valid until
+you restart `serve`; restart afterward and update every client using that
+token. Treat the printed or revealed replacement as a credential.
+
 The identity tools (`set_repo_identity`, `rewrite_unpushed_identity`) are
 disabled unless `identity_tools.enabled` is set: they mutate repo-local git
 config and rewrite local history, so the operator enables them deliberately,

@@ -217,7 +217,7 @@ func TestHelpListsSubcommands(t *testing.T) {
 		if code != 0 {
 			t.Errorf("run(%v) exit code = %d, want 0", args, code)
 		}
-		for _, want := range []string{"serve", "config", "--port", "default subcommand"} {
+		for _, want := range []string{"serve", "config", "rotate-token", "--port", "default subcommand"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("run(%v) help missing %q:\n%s", args, want, out)
 			}

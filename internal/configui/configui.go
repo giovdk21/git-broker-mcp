@@ -341,7 +341,7 @@ type tokenState struct {
 	ID         string     `json:"id"`
 	ExistingID string     `json:"existing_id,omitempty"` // id in the loaded config, for secret lookup across renames
 	HasSecret  bool       `json:"has_secret,omitempty"`  // page render: a secret exists server-side
-	Secret     string     `json:"secret,omitempty"`      // save only: new token's secret
+	Secret     string     `json:"secret,omitempty"`      // save only: new or rotated token's secret
 	Push       *pushState `json:"push,omitempty"`
 }
 
@@ -548,7 +548,7 @@ func (s *Server) handlePickFolder(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TokenID string `json:"token_id"`
-		Secret  string `json:"secret,omitempty"` // new (unsaved) tokens carry their secret client-side
+		Secret  string `json:"secret,omitempty"` // new or rotated tokens carry their secret client-side
 	}
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -619,10 +619,12 @@ func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {
 	cfg.IdentityTools.Enabled = req.General.IdentityToolsEnabled
 
 	// Tokens: repo-centric grants from the client are translated back into
-	// the token-centric file schema. Secrets of existing tokens are filled
-	// from the loaded config (the page never carried them).
+	// the token-centric file schema. Secrets of unchanged existing tokens are
+	// filled from the loaded config; a non-empty client secret replaces the
+	// old one for a new or rotated token.
 	tokens := make(map[string]config.Token, len(req.Tokens))
 	var errs []string
+	rotated := []string{}
 	for _, t := range req.Tokens {
 		if t.ID == "" {
 			errs = append(errs, "token with empty id")
@@ -632,15 +634,17 @@ func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {
 			errs = append(errs, fmt.Sprintf("duplicate token id %q", t.ID))
 			continue
 		}
+		lookup := t.ExistingID
+		if lookup == "" {
+			lookup = t.ID
+		}
+		old, existed := base.Tokens[lookup]
+		if t.Secret != "" && existed && old.Secret != t.Secret {
+			rotated = append(rotated, t.ID)
+		}
 		secret := t.Secret
-		if secret == "" {
-			lookup := t.ExistingID
-			if lookup == "" {
-				lookup = t.ID
-			}
-			if old, ok := base.Tokens[lookup]; ok {
-				secret = old.Secret
-			}
+		if secret == "" && existed {
+			secret = old.Secret
 		}
 		if secret == "" {
 			errs = append(errs, fmt.Sprintf("token %q: no secret (new tokens must carry one)", t.ID))
@@ -699,6 +703,14 @@ func (s *Server) handleSave(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(added)
 	sort.Strings(removed)
+	sort.Strings(rotated)
+	for _, tokenID := range rotated {
+		s.audit.Log(audit.Event{
+			Tool:   "config_token_rotate",
+			Status: "ok",
+			Params: map[string]any{"token_id": tokenID},
+		})
+	}
 	s.audit.Log(audit.Event{
 		Tool:   "config_save",
 		Status: "ok",

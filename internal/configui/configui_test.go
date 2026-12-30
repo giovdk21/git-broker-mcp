@@ -418,6 +418,72 @@ func TestSaveAppliesEdits(t *testing.T) {
 	}
 }
 
+func TestSaveRotatesExistingTokenSecret(t *testing.T) {
+	root := t.TempDir()
+	fakeRepo(t, root, "org/app", "git@github.com:org/app.git")
+	cfg := richConfig(t, root)
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := config.Save(path, cfg); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+
+	s, auditBuf := newTestServer(t, path, nil)
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	_, html := get(t, pageURL(s, ts))
+	for _, want := range []string{"function rotateSecret(t)", "window.confirm", "textContent = 'rotate'", "rotated, unsaved"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("editor page missing rotate UI %q", want)
+		}
+	}
+	st := extractState(t, html)
+	req := saveRequestFromState(st)
+	const rotatedSecret = "rotated-secret-0123456789abcdef"
+	found := false
+	for i := range req.Tokens {
+		if req.Tokens[i].ID == "agent-trusted" {
+			req.Tokens[i].Secret = rotatedSecret
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("agent-trusted missing from save request")
+	}
+
+	var saveResp map[string]any
+	if code := postJSON(t, pageURL(s, ts)+"api/save", req, &saveResp); code != http.StatusOK {
+		t.Fatalf("save rotation: HTTP %d %v", code, saveResp)
+	}
+	after, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("Load after rotation: %v", err)
+	}
+	if got := after.Tokens["agent-trusted"].Secret; got != rotatedSecret {
+		t.Errorf("rotated secret = %q, want replacement", got)
+	}
+	if got := after.Tokens["agent-readonly"].Secret; got != "readonly-secret-0123456789abcdef" {
+		t.Errorf("unrelated token secret changed: %q", got)
+	}
+	if got := after.Tokens["agent-trusted"].Repos["github.com/org/app"]; got != "read+commit+push+merge" {
+		t.Errorf("token grants changed during rotation: %q", got)
+	}
+	if !reflect.DeepEqual(after.Tokens["agent-trusted"].Push, cfg.Tokens["agent-trusted"].Push) {
+		t.Errorf("push rules changed during rotation")
+	}
+
+	auditText := auditBuf.String()
+	if got := strings.Count(auditText, `"tool":"config_token_rotate"`); got != 1 {
+		t.Errorf("rotation audit event count = %d, want 1:\n%s", got, auditText)
+	}
+	if !strings.Contains(auditText, `"token_id":"agent-trusted"`) {
+		t.Errorf("rotation audit event missing token ID:\n%s", auditText)
+	}
+	if strings.Contains(auditText, rotatedSecret) || strings.Contains(auditText, "trusted-secret-0123456789abcdef") {
+		t.Errorf("rotation audit contains secret material:\n%s", auditText)
+	}
+}
+
 func TestMissingConfigCreatedOnSave(t *testing.T) {
 	root := t.TempDir()
 	fakeRepo(t, root, "org/app", "git@github.com:org/app.git")

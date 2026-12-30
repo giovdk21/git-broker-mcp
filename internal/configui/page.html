@@ -245,7 +245,7 @@
   <!-- Block 2: tokens -->
   <section class="card" id="tokens-card" hidden>
     <h2><span class="step">2</span> Tokens</h2>
-    <p class="hint">One token per client credential. Permissions are assigned per repository in block 3. Secrets are generated automatically and shown masked — revealing one is recorded in the audit log.</p>
+    <p class="hint">One token per client credential. Permissions are assigned per repository in block 3. Secrets are generated automatically and shown masked — revealing one is recorded in the audit log. For an existing token, rotate stages a replacement locally; reveal and copy it before saving, then restart the broker.</p>
     <div id="tokens-body"></div>
     <div class="add-row">
       <input id="new-token-name" type="text" placeholder="new token id, e.g. agent-trusted" spellcheck="false" autocomplete="off">
@@ -453,7 +453,7 @@ const state = {
     id: t.id,
     existing_id: t.existing_id || t.id,
     has_secret: !!t.has_secret,
-    secret: '',           // only new tokens carry their secret client-side
+    secret: '',           // new and rotated tokens carry their secret client-side
     push: t.push || null, // {allow: [], deny: null|[...]}
   })),
   grants: STATE.grants || {}, // repo id → token id → tier string
@@ -645,6 +645,19 @@ $('new-token-name').addEventListener('keydown', e => {
   if (e.key === 'Enter') { addToken($('new-token-name').value); $('new-token-name').value = ''; }
 });
 
+function rotateSecret(t) {
+  if (!t.existing_id) return;
+  const confirmed = window.confirm(
+    'Generate a new secret for token “' + t.id + '”?\n\n' +
+    'The replacement is staged locally and is not active yet. Reveal and copy it before saving. ' +
+    'The old secret remains active until you save and restart the broker; update clients afterward.'
+  );
+  if (!confirmed) return;
+  hideError();
+  t.secret = genSecret();
+  renderAll();
+}
+
 async function revealSecret(t, textEl, btnEl) {
   const shown = textEl.dataset.shown === '1';
   if (shown) {
@@ -654,8 +667,8 @@ async function revealSecret(t, textEl, btnEl) {
     return;
   }
   try {
-    // The reveal is audit-logged server-side. New tokens carry their
-    // secret client-side; existing ones are fetched from the loaded config.
+    // The reveal is audit-logged server-side. New and rotated tokens carry
+    // their secret client-side; unchanged existing ones use the loaded config.
     const res = await api('api/reveal', { token_id: t.id, secret: t.secret || undefined });
     syncIdleDeadline(res.idle_deadline_unix);
     textEl.textContent = 'secret: ' + res.secret;
@@ -693,12 +706,21 @@ function renderTokens() {
     const sec = document.createElement('span');
     sec.className = 'secret';
     const secText = document.createElement('span');
-    secText.textContent = 'secret: ••••••••';
+    secText.textContent = t.existing_id && t.secret
+      ? 'secret: •••••••• (rotated, unsaved)'
+      : 'secret: ••••••••';
     secText.dataset.shown = '0';
     const reveal = document.createElement('button');
     reveal.type = 'button'; reveal.className = 'small'; reveal.textContent = 'reveal';
     reveal.addEventListener('click', () => revealSecret(t, secText, reveal));
     sec.appendChild(secText); sec.appendChild(reveal);
+    if (t.existing_id) {
+      const rotate = document.createElement('button');
+      rotate.type = 'button'; rotate.className = 'small'; rotate.textContent = 'rotate';
+      rotate.title = 'Stage a replacement secret (applied on save)';
+      rotate.addEventListener('click', () => rotateSecret(t));
+      sec.appendChild(rotate);
+    }
     row.appendChild(sec);
 
     const x = document.createElement('button');

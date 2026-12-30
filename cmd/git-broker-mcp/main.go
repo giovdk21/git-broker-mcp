@@ -6,6 +6,7 @@
 //
 //	git-broker-mcp serve  --config-file config.json   (default; long-running server)
 //	git-broker-mcp config [--config-file config.json] [--no-browser] [--port port]  (one-shot config UI)
+//	git-broker-mcp rotate-token [--config-file config.json] <token-id>  (confirmed secret rotation)
 //	git-broker-mcp init   [--config-file config.json] [--home-dir dir] [--no-input] [--keyscan host]  (provisioning wizard)
 //	git-broker-mcp help                                 (top-level usage)
 //	git-broker-mcp --version                            (print version and exit)
@@ -74,8 +75,10 @@ func run(args []string) int {
 		return runConfig(args)
 	case "init":
 		return runInit(args)
+	case "rotate-token":
+		return runRotateToken(args, os.Stdin, os.Stdout, os.Stderr)
 	default:
-		fmt.Fprintf(os.Stderr, "unknown subcommand %q (want: serve, config, init)\n", cmd)
+		fmt.Fprintf(os.Stderr, "unknown subcommand %q (want: serve, config, init, rotate-token)\n", cmd)
 		return 2
 	}
 }
@@ -90,6 +93,9 @@ Usage:
   git-broker-mcp config [--config-file <path>] [--no-browser] [--port <n>]
                                                      one-shot web config editor; creates the
                                                      config file on save when it is missing
+  git-broker-mcp rotate-token [--config-file <path>] <token-id>
+                                                     rotate a token secret after confirmation;
+                                                     requires an existing config file
   git-broker-mcp init [--config-file <path>] [--home-dir <dir>] [--no-input] [--keyscan <host>]
                                                      provisioning wizard: creates the config dir +
                                                      broker HOME (permissions, git identity, SSH
@@ -100,8 +106,9 @@ Usage:
   git-broker-mcp --version                           print the version and exit
 
 On a fresh host, run "git-broker-mcp init" first, then "git-broker-mcp config".
-See "git-broker-mcp serve --help", "git-broker-mcp config --help", and
-"git-broker-mcp init --help" for subcommand flags.
+See "git-broker-mcp serve --help", "git-broker-mcp config --help",
+"git-broker-mcp init --help", and "git-broker-mcp rotate-token --help"
+for subcommand flags.
 `)
 }
 

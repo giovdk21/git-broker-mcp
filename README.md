@@ -391,6 +391,19 @@ per token, per-token push rules, and the advanced `server.*` / `git.*` /
 "saved, restart the broker to apply", and exits. Hot-reload is deliberately
 not a thing: restart `serve` to apply.
 
+Existing tokens have a **rotate** button. It asks for confirmation and stages
+a new secret locally; reveal and copy that secret **before** saving, then save
+and restart the broker. On a headless host, rotate directly from the terminal:
+
+```sh
+git-broker-mcp rotate-token --config-file /path/to/config.json <token-id>
+```
+
+The command requires an existing config and an exact token ID, asks for
+confirmation, and prints the new secret only after the atomic save succeeds.
+In both flows the old secret remains valid until the broker restarts; update
+clients afterward. See [Rotating a token secret](docs/configuration.md#rotating-a-token-secret).
+
 The merge-tier forge CLIs (`gh` for GitHub repos, `glab` for GitLab repos —
 routed host-side from each clone's origin) are **auto-discovered** from `PATH`
 at startup and advertised per repo in `list_repos` (`forge_cli` +
@@ -410,10 +423,12 @@ and does not interrupt the operation. Every tool call records:
 (`ok`/`error`/`denied`), `author` (host identity), `params` (operation-
 specific, e.g. branch, base_sha), and `error` on failure. Data-plane events
 (`dp_upload`/`dp_download`) record digests and sizes only — never content,
-never full capability URLs (prefix only). Config-editor events: `config_save`
-(change summary: tokens added/removed, grant counts, roots — never secrets)
-and `config_secret_reveal` (which token's secret was shown). stderr from
-subprocesses is URL-redacted before it reaches clients or the log.
+never full capability URLs (prefix only). Config events: `config_save`
+(change summary: tokens added/removed, grant counts, roots — never secrets),
+`config_secret_reveal` (which token's secret was shown), and
+`config_token_rotate` (which token ID was rotated — never the old or new
+secret). stderr from subprocesses is URL-redacted before it reaches clients or
+the log.
 
 ## Known limitations
 
