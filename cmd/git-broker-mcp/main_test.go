@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,6 +81,86 @@ func TestConfigRefusesCorruptConfig(t *testing.T) {
 	}
 }
 
+func TestConfigListenAddr(t *testing.T) {
+	tests := []struct {
+		port    int
+		want    string
+		wantErr bool
+	}{
+		{port: 0, want: "127.0.0.1:0"},
+		{port: 8877, want: "127.0.0.1:8877"},
+		{port: 65535, want: "127.0.0.1:65535"},
+		{port: -1, wantErr: true},
+		{port: 65536, wantErr: true},
+	}
+	for _, tt := range tests {
+		got, err := configListenAddr(tt.port)
+		if tt.wantErr {
+			if err == nil {
+				t.Errorf("configListenAddr(%d) = %q, want error", tt.port, got)
+			}
+			continue
+		}
+		if err != nil || got != tt.want {
+			t.Errorf("configListenAddr(%d) = %q, %v; want %q", tt.port, got, err, tt.want)
+		}
+	}
+}
+
+// TestConfigListenAddrFixedPort proves the --port feature end to end at unit
+// level: the address configListenAddr builds for a fixed port must actually
+// bind, not merely string-match (TestConfigListenAddr pins the string form).
+// Keep this test — without it the fixed-port bind path stays unverified.
+// The free port comes from binding port 0 and releasing it, so another process
+// can grab it before the re-bind; retry with a fresh port (capped) rather than
+// flake.
+func TestConfigListenAddrFixedPort(t *testing.T) {
+	const maxAttempts = 3
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		probe, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("reserve port: %v", err)
+		}
+		port := probe.Addr().(*net.TCPAddr).Port
+		if err := probe.Close(); err != nil {
+			t.Fatalf("release port: %v", err)
+		}
+
+		addr, err := configListenAddr(port)
+		if err != nil {
+			t.Fatalf("configListenAddr: %v", err)
+		}
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			if attempt < maxAttempts {
+				continue // port stolen between release and re-bind; try a fresh one
+			}
+			t.Fatalf("listen on selected fixed port after %d attempts: %v", maxAttempts, err)
+		}
+		defer ln.Close()
+		if got := ln.Addr().String(); got != addr {
+			t.Errorf("listener address = %q, want %q", got, addr)
+		}
+		return
+	}
+}
+
+func TestConfigRejectsInvalidPort(t *testing.T) {
+	for _, args := range [][]string{
+		{"config", "--port", "-1"},
+		{"config", "--port", "65536"},
+		{"config", "--port", "not-a-number"},
+	} {
+		code, out := captureStderr(t, func() int { return run(args) })
+		if code != 2 {
+			t.Errorf("run(%v) exit code = %d, want 2; stderr=%q", args, code, out)
+		}
+		if out == "" {
+			t.Errorf("run(%v) produced no error output", args)
+		}
+	}
+}
+
 func TestServeMissingConfig(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "no-such-config.json")
 	code, out := captureStderr(t, func() int {
@@ -136,7 +217,7 @@ func TestHelpListsSubcommands(t *testing.T) {
 		if code != 0 {
 			t.Errorf("run(%v) exit code = %d, want 0", args, code)
 		}
-		for _, want := range []string{"serve", "config", "default subcommand"} {
+		for _, want := range []string{"serve", "config", "--port", "default subcommand"} {
 			if !strings.Contains(out, want) {
 				t.Errorf("run(%v) help missing %q:\n%s", args, want, out)
 			}

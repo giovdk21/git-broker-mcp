@@ -293,19 +293,20 @@ set `proxy_set_header Host $proxy_host;` explicitly.
 ## The config editor does not go through the proxy
 
 The one-shot config editor (`git-broker-mcp config`) binds `127.0.0.1` on an
-**ephemeral port** with a random unguessable URL path token, auto-opens a
-browser on the same host, and exits after save. It is a localhost-only
-operator tool — it is **not** reachable through the reverse proxy and never
-needs firewall or Caddy changes. This is a deliberate security boundary
-(ADR 0011): the editor handles token secrets, and keeping it on an ephemeral
-loopback port with a random path token minimizes its exposure.
+**ephemeral port by default** (`--port <n>` selects a fixed loopback port)
+with a random unguessable URL path token, auto-opens a browser on the same
+host, and exits after save. It is a localhost-only operator tool — it is
+**not** reachable through the reverse proxy and never needs firewall or Caddy
+changes. This is a deliberate security boundary (ADR 0011): the editor handles
+token secrets, and the loopback bind plus random path token minimizes its
+exposure. `--port` changes only port selection, not that boundary.
 
 A considered and rejected alternative was having the config editor bind the
 **same port** as the broker (`server.listen`) so that "firewall and Caddy
 rules wouldn't need changing when switching modes." Rejected because:
 
 1. **The config editor never traverses the proxy.** It serves
-   `http://127.0.0.1:<ephemeral>/<token>/` to a browser on the same machine.
+   `http://127.0.0.1:<port>/<token>/` to a browser on the same machine.
    Firewall rules and Caddy configuration govern external client access to
    the MCP endpoint; they have zero interaction with the config editor.
    There is nothing to save by sharing a port.
@@ -315,13 +316,14 @@ rules wouldn't need changing when switching modes." Rejected because:
    logic.
 3. **Security regression.** If `server.listen` is a LAN-reachable address
    (e.g. `0.0.0.0:8765`), binding the admin editor to the same address would
-   expose the secret-handling admin UI on the LAN. The ephemeral loopback
-   binding is a deliberate boundary, not an accident.
+   expose the secret-handling admin UI on the LAN. The loopback binding is a
+   deliberate boundary, not an accident.
 
 Need to reach the editor from another PC (headless host, no local browser)?
 Use an SSH local port-forward — see the README's *On a headless host?* note
-in *Getting started* step 2. The editor stays loopback-only; nothing in this
-guide changes.
+in *Getting started* step 2. `config --port <n>` keeps the tunnel command
+stable across editor runs; the random URL path token still changes each run.
+The editor stays loopback-only; nothing else in this guide changes.
 
 ## Verification checklist
 

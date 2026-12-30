@@ -158,10 +158,12 @@ via `gh repo clone` / `glab repo clone`, or as the broker — are in
 ```sh
 git-broker-mcp config            # one-shot browser editor; creates the file on save
 git-broker-mcp config --config-file /path/to/config.json --no-browser
+git-broker-mcp config --no-browser --port 8877  # fixed loopback port for SSH forwarding
 ```
 
 `serve` refuses to start without a config file. The editor binds `127.0.0.1`
-on an ephemeral port, auto-opens your browser, and exits after you save. For a
+on an ephemeral port by default (`--port <n>` selects a fixed loopback port),
+auto-opens your browser, and exits after you save. For a
 **new** config it prefills `host_identity` from the broker HOME's `.gitconfig`
 (step 1). The config file defaults to a platform-native location in your user
 profile:
@@ -172,15 +174,19 @@ profile:
 | macOS | `~/Library/Application Support/git-broker-mcp/config.json` |
 | Linux | `~/.config/git-broker-mcp/config.json` |
 
-**On a headless host?** (no display for a local browser — e.g. a VM) run
-`git-broker-mcp config --no-browser`, note the printed URL, then from your
-workstation run `ssh -L <port>:127.0.0.1:<port> <user>@<host>` (the same port
-locally, so the printed URL works unchanged) and open that URL in your local
-browser. The editor only ever listens on loopback — the SSH tunnel extends
-reach and inherits SSH's authentication. The native folder picker needs a
-display on the host; on a headless host, type or paste the path into the
-editor's path input instead. Hand-editing `config.json` over SSH also works:
-`serve` validates the file at startup and lists every problem.
+**On a headless host?** (no display for a local browser — e.g. a VM) choose a
+fixed port such as `8877`. From your workstation, start
+`ssh -L 8877:127.0.0.1:8877 <user>@<host>`, then on the host run
+`git-broker-mcp config --no-browser --port 8877` and open the printed URL in
+your local browser. The tunnel command can be reused across editor runs;
+the random URL path token still changes every run, so copy the full printed
+URL each time. Without `--port`, the editor chooses an ephemeral port and you
+use that printed port in `ssh -L <port>:127.0.0.1:<port> <user>@<host>`.
+The editor only ever listens on loopback — the SSH tunnel extends reach and
+inherits SSH's authentication. The native folder picker needs a display on
+the host; on a headless host, type or paste the path into the editor's path
+input instead. Hand-editing `config.json` over SSH also works: `serve`
+validates the file at startup and lists every problem.
 
 See [Configuration](#configuration) below for the file format and
 [docs/configuration.md](docs/configuration.md) for the full field reference.
@@ -372,9 +378,11 @@ preserves untouched.
 ### Config editor (`git-broker-mcp config`)
 
 A one-shot local web editor — no resident admin server, no auth system. It
-binds `127.0.0.1` on an ephemeral port with a random unguessable URL path
-token, auto-opens your browser (`--no-browser` prints the URL instead), and
-exits after you save, after ~10 minutes idle (the page shows a live countdown with an Extend button), or on Ctrl-C (without saving). It
+binds `127.0.0.1` on an ephemeral port by default (`--port <n>` selects a
+fixed loopback port) with a random unguessable URL path token, auto-opens your
+browser (`--no-browser` prints the URL instead), and exits after you save,
+after ~10 minutes idle (the page shows a live countdown with an Extend button),
+or on Ctrl-C (without saving). It
 manages scan roots, tokens (secrets are generated automatically, displayed
 masked, and revealing one is recorded in the audit log), per-repo access tiers
 per token, per-token push rules, and the advanced `server.*` / `git.*` /

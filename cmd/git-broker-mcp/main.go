@@ -5,7 +5,7 @@
 // Subcommands:
 //
 //	git-broker-mcp serve  --config-file config.json   (default; long-running server)
-//	git-broker-mcp config [--config-file config.json] [--no-browser]  (one-shot config UI)
+//	git-broker-mcp config [--config-file config.json] [--no-browser] [--port port]  (one-shot config UI)
 //	git-broker-mcp init   [--config-file config.json] [--home-dir dir] [--no-input] [--keyscan host]  (provisioning wizard)
 //	git-broker-mcp help                                 (top-level usage)
 //	git-broker-mcp --version                            (print version and exit)
@@ -24,6 +24,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -86,7 +87,7 @@ func printUsage(w io.Writer) {
 
 Usage:
   git-broker-mcp [serve] [--config-file <path>]      run the broker (serve is the default subcommand)
-  git-broker-mcp config [--config-file <path>] [--no-browser]
+  git-broker-mcp config [--config-file <path>] [--no-browser] [--port <n>]
                                                      one-shot web config editor; creates the
                                                      config file on save when it is missing
   git-broker-mcp init [--config-file <path>] [--home-dir <dir>] [--no-input] [--keyscan <host>]
@@ -150,9 +151,19 @@ func runInit(args []string) int {
 	return 0
 }
 
+// configListenAddr validates an optional config-editor port. The bind address
+// stays loopback-only; port zero preserves the ephemeral default.
+func configListenAddr(port int) (string, error) {
+	if port < 0 || port > 65535 {
+		return "", fmt.Errorf("invalid --port %d: must be between 0 and 65535", port)
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), nil
+}
+
 // runConfig runs the one-shot web config editor: bind 127.0.0.1 on an
-// ephemeral port, print + auto-open the tokened URL, and exit after save,
-// ~10 minutes idle (extendable from the page), or Ctrl-C.
+// ephemeral port by default (or a fixed port with --port), print + auto-open
+// the tokened URL, and exit after save, ~10 minutes idle (extendable from the
+// page), or Ctrl-C.
 func runConfig(args []string) int {
 	flags := flag.NewFlagSet("config", flag.ContinueOnError)
 	defaultPath, err := config.DefaultPath()
@@ -161,10 +172,16 @@ func runConfig(args []string) int {
 	}
 	configPath := flags.String("config-file", defaultPath, "path to the JSON config file (created on save when missing)")
 	noBrowser := flags.Bool("no-browser", false, "do not auto-open the browser; print the URL instead")
+	port := flags.Int("port", 0, "port on 127.0.0.1 (0 = ephemeral, default); a fixed port allows a pre-configured SSH tunnel")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	listenAddr, err := configListenAddr(*port)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "git-broker-mcp: config: %v\n", err)
 		return 2
 	}
 
@@ -227,7 +244,7 @@ func runConfig(args []string) int {
 		return 1
 	}
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "git-broker-mcp: config: listen: %v\n", err)
 		return 1

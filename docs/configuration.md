@@ -11,9 +11,14 @@ The editor manages every field **except** `forge_overrides` and
 from the existing file.
 
 On a headless host (no local browser), reach the editor through an SSH local
-port-forward — see the README's *On a headless host?* note in *Getting
-started* step 2 — or hand-edit the file: `serve` validates it at startup and
-lists every problem.
+port-forward. Use `git-broker-mcp config --no-browser --port 8877` and forward
+the same port with `ssh -L 8877:127.0.0.1:8877 <user>@<host>` so the tunnel
+command can be reused. The random URL path token still changes on every run;
+copy the full printed URL each time. The default (`--port 0`) chooses an
+ephemeral port instead. The editor always binds `127.0.0.1`; SSH provides
+remote reach and authentication. See the README's *On a headless host?* note
+in *Getting started* step 2, or hand-edit the file: `serve` validates it at
+startup and lists every problem.
 
 Minimal example:
 
