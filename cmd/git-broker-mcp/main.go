@@ -22,6 +22,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -316,6 +317,28 @@ func gitIdentityHint(ctx context.Context, gx *gitx.Executor) config.HostIdentity
 	return hint
 }
 
+// publicURLForLog returns only scheme://host[:port], excluding userinfo,
+// paths, queries, and fragments that could carry credentials.
+func publicURLForLog(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "<invalid>"
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+// logServeStartup logs the listener and the effective data-plane URL. The
+// source distinguishes an explicitly configured public_url from the fallback
+// derived from server.listen, so a loopback default is visible at startup.
+func logServeStartup(server config.ServerConfig, publicURL string) {
+	slog.Info("serving MCP", "listen", server.Listen, "endpoint", server.Endpoint)
+	source := "config"
+	if server.PublicURL == "" {
+		source = "derived"
+	}
+	slog.Info("data-plane URL", "public_url", publicURLForLog(publicURL), "source", source)
+}
+
 func runServe(args []string) int {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	defaultPath, err := config.DefaultPath()
@@ -504,7 +527,7 @@ func runServe(args []string) int {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("serving MCP", "listen", cfg.Server.Listen, "endpoint", cfg.Server.Endpoint)
+		logServeStartup(cfg.Server, publicURL)
 		errCh <- srv.ListenAndServe()
 	}()
 

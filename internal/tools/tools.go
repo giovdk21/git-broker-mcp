@@ -171,7 +171,11 @@ func NewHandler(d *Deps) http.Handler {
 		srv := mcp.NewServer(&mcp.Implementation{
 			Name:    "git-broker-mcp",
 			Version: d.Version,
-		}, nil)
+		}, &mcp.ServerOptions{
+			InitializedHandler: func(_ context.Context, _ *mcp.InitializedRequest) {
+				slog.Info("MCP client session initialized", "token_id", tokenID)
+			},
+		})
 		registerTools(srv, d, tokenID)
 		handlers[tokenID] = mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 			return srv

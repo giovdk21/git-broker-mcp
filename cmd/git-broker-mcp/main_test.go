@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/giovdk21/git-broker-mcp/internal/config"
 	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 )
 
@@ -198,6 +200,78 @@ func TestServeBadConfig(t *testing.T) {
 	}
 	if !strings.Contains(out, "parse config") {
 		t.Errorf("stderr should contain the parse error, got: %q", out)
+	}
+}
+
+func TestLogServeStartup(t *testing.T) {
+	tests := []struct {
+		name       string
+		server     config.ServerConfig
+		publicURL  string
+		wantSource string
+	}{
+		{
+			name: "configured public URL",
+			server: config.ServerConfig{
+				Listen:    "127.0.0.1:8765",
+				Endpoint:  "/mcp",
+				PublicURL: "https://192.168.1.203:8443",
+			},
+			publicURL:  "https://192.168.1.203:8443",
+			wantSource: "config",
+		},
+		{
+			name: "derived public URL",
+			server: config.ServerConfig{
+				Listen:   "127.0.0.1:8765",
+				Endpoint: "/mcp",
+			},
+			publicURL:  "http://127.0.0.1:8765",
+			wantSource: "derived",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			defer slog.SetDefault(previous)
+
+			logServeStartup(tt.server, tt.publicURL)
+			out := buf.String()
+			listenAt := strings.Index(out, "serving MCP")
+			urlAt := strings.Index(out, "data-plane URL")
+			if listenAt < 0 || urlAt < 0 || listenAt >= urlAt {
+				t.Fatalf("startup logs missing or out of order:\n%s", out)
+			}
+			if strings.Count(out, "data-plane URL") != 1 {
+				t.Errorf("expected one data-plane URL log:\n%s", out)
+			}
+			for _, want := range []string{"public_url=" + tt.publicURL, "source=" + tt.wantSource} {
+				if !strings.Contains(out, want) {
+					t.Errorf("startup log missing %q:\n%s", want, out)
+				}
+			}
+		})
+	}
+}
+
+func TestPublicURLForLog(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+	}{
+		{"http://127.0.0.1:8765", "http://127.0.0.1:8765"},
+		{
+			"https://user:password@example.com:8443/private?token=secret#fragment",
+			"https://example.com:8443",
+		},
+		{"://bad", "<invalid>"},
+	}
+	for _, tt := range tests {
+		if got := publicURLForLog(tt.raw); got != tt.want {
+			t.Errorf("publicURLForLog(%q) = %q, want %q", tt.raw, got, tt.want)
+		}
 	}
 }
 
