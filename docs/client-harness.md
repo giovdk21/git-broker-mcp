@@ -99,6 +99,28 @@ exploration.
 4. For `pull`: the harness applies the patch locally (`git apply`), commits,
    and re-verifies via tree hash against `head_tree_sha`.
 
+## Post-merge sync flow
+
+After any merge on the forge — via `merge_pr` or a human on the web UI, with
+any merge method — the broker-local target branch is stale until synced:
+`fetch` updates tracking refs only, and `pull` diffs the LOCAL branch tip.
+
+1. `fetch` — updates remote-tracking refs (prunes refs for branches deleted
+   on origin by default; `prune: false` opts out).
+2. `sync_branch {repo, branch}` — fast-forwards the local branch to its
+   upstream tracking ref. Fast-forward only: refuses diverged branches
+   (ahead and behind) and dirty worktrees (branch checked out).
+3. `pull {repo, branch, base_sha}` — now diffs the updated local tip. The
+   response carries `upstream`/`ahead`/`behind`: `behind > 0` means the
+   local branch still lags origin (repeat fetch + sync_branch). The patch
+   format is unchanged: stream, `git apply`, commit, verify tree hash.
+4. `delete_local_branch {repo, branch}` — optional cleanup of the merged
+   source branch on the host. Guarded: refuses unless the branch's content
+   is contained in the default branch (trial merge against
+   `origin/<default>`, or the local default for no-origin repos); refuses
+   the checked-out branch, the default branch, and backup refs. Carries an
+   advisory `note` when the branch still exists on origin.
+
 ## Security notes for harness authors
 
 - Capability URLs are credentials: 256-bit random tokens, single-use,

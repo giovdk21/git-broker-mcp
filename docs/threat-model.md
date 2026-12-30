@@ -117,6 +117,18 @@ do not ship in the release binaries.
 - N13 defects in `docs/reference-harness.py`. Reason: example code — an
   optional README step for setup validation, not meant for normal work.
   Source: `README.md` section 5.
+- N14 `fetch` prunes remote-tracking refs by default, narrowing
+  `rewrite_unpushed_identity`'s published-set after squash/rebase merges
+  plus branch deletion on origin. Reason: accepted — the abandoned commits
+  are reachable from no origin branch, the rewrite is plan-first with
+  explicit confirm, and `prune: false` is the per-call escape hatch.
+  Source: ADR 0021.
+- N15 a free-form `delete_local_branch` target would be forgeable by
+  commit-tier agents (`create_branch` at the branch tip makes any
+  trial-merge check pass). Reason: mitigated by design — the tool has no
+  target input and anchors to `origin/<default>`; residual accepted: branches
+  merged into non-default targets cannot be cleaned via the tool (v1
+  limitation). Source: ADR 0022.
 
 ## Validation
 
@@ -231,3 +243,5 @@ do not ship in the release binaries.
 - G3 size caps are enforced before any mutation. Enforced: `internal/tools/apply.go` `parseAllPatches`, `internal/tools/archive.go` `extractArchive`; ADR 0009.
 - G4 config.json is writable only by the local operator. Enforced: `internal/configui/configui.go` `New` (localhost one-shot editor); no MCP tool writes config.
 - G5 the identity tools are disabled unless the operator opted in. Enforced: `internal/tools/identity.go` `identityToolsGate`; ADR 0020.
+- G6 `sync_branch` fast-forwards only: diverged branches (ahead and behind) are refused, never forced, and the worktree must be clean when the branch is checked out. Enforced: `internal/tools/sync.go`; ADR 0022.
+- G7 `delete_local_branch` deletes only local refs whose content is contained in the default branch, anchored to `origin/<default>` (unforgeable by commit-tier agents); no free-form target input exists. Enforced: `internal/tools/delete.go`; ADR 0022.

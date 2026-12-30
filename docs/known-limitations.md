@@ -38,12 +38,36 @@ noted where they exist.
 - **No `stash`, `reset --hard`, `rebase`, or arbitrary ref manipulation.**
   The tool surface is one narrow tool per operation; anything not listed in
   the README does not exist. History rewriting on the host would break the
-  dual-history sync model.
+  dual-history sync model. The one narrow, guarded ref operation that does
+  exist is `delete_local_branch` (below) — it deletes a local ref only,
+  never rewrites history, and is reflog-recoverable.
+- **`delete_local_branch` only cleans branches merged into the default
+  branch** (ADR 0022). Branches merged into non-default targets (release
+  branches) cannot be cleaned via the tool in v1 — delete those on the host
+  with plain git. The tool's guards (content check anchored to
+  `origin/<default>`, no target input) are documented in its description
+  and ADR 0022.
 - **No force-push, ever.** The broker never rewrites published history: the
   `push` tool has no force flag, so git's fast-forward-only default applies.
   A non-fast-forward push means the host branch moved on — recover via
   `fetch`/`pull`/`verify`, or the operator runs `git push --force` on the
   host directly, out of band and deliberate.
+- **`rewrite_unpushed_identity`'s "unpublished" set depends on fetch
+  recency** (ADR 0021). "Unpublished" means not reachable from any
+  remote-tracking ref *as of the last fetch* — after a squash/rebase merge
+  plus branch deletion on origin, a pruned fetch makes the abandoned
+  commits rewrite-eligible (they are reachable from no origin branch; the
+  plan-first confirm flow shows exactly what would be rewritten). The
+  prune default itself and its opt-outs are documented in the `fetch` tool
+  description and `configuration.md`.
+- **Forge-side merges leave the broker-local target branch stale** (ADR
+  0022). `fetch` updates tracking refs only, and `pull` diffs the LOCAL
+  branch tip — after any merge on the forge (via `merge_pr` or a human on
+  the web UI, any merge method), run `fetch` → `sync_branch <target>` →
+  `pull`. `pull` reports `upstream`/`ahead`/`behind`; `behind > 0` means
+  the local branch still lags origin. `sync_branch` is fast-forward only
+  and refuses diverged branches (ahead and behind) — resolve those on the
+  host with plain git.
 - **Commit signing is not supported.** The broker pins `commit.gpgsign=false`
   on every commit it creates (`apply_commits`, `bootstrap_import`) and holds
   no signing key, so repos that *require* signed commits (GitHub "Require
@@ -139,6 +163,13 @@ noted where they exist.
 
 ## Forge tier
 
+- **`merge_pr`'s `delete_branch: false` cannot guarantee a branch survives
+  on GitHub.** The repo setting "Automatically delete head branches" is
+  enforced server-side and wins even over an explicit `false`
+  (cli/cli#11508; GitHub docs) — disable the repo setting if you need that
+  guarantee. Flag semantics on both forges follow the official gh/glab
+  documentation; the exact flags passed are listed in the tool description
+  and `configuration.md`.
 - **Forge CLI availability is a startup snapshot.** `gh`/`glab` are
   auto-discovered at serve startup (PATH or `forge.*_binary`); resolution
   caches failures, so installing a CLI while the broker runs requires a
@@ -154,14 +185,6 @@ noted where they exist.
   the other on the wrong forge); the rest of the merge tier is
   forge-agnostic.
 
-## Hash formats
-
-- **sha256 repos need git ≥ 2.29** (`git init --object-format=sha256`).
-  Older gits cannot create or operate on sha256 repos; the broker treats all
-  shas as opaque strings, so sha1 and sha256 repos work identically otherwise.
-- **Data-plane checksums are always sha256**, independent of the repo's
-  object format.
-
 ## Platform notes
 
 - **Config mode `0600` is enforced on POSIX only.** Windows ACLs do not map
@@ -169,6 +192,3 @@ noted where they exist.
   location does).
 - **SIGTERM exists only on POSIX.** On Windows, Ctrl-C is handled; a Git
   Bash `kill` is `TerminateProcess` and cannot be caught.
-- **The config editor's native folder dialog** needs PowerShell (Windows,
-  always present), `osascript` (macOS, always present), or `zenity`/`kdialog`
-  (Linux — install one, or type the path in the editor).

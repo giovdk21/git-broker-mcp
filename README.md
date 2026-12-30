@@ -74,7 +74,9 @@ enforcement, and the audit trail stay on the host.
 
 ## Getting started
 
-Requires [Go](https://go.dev/dl/) 1.27+.
+Requires [Go](https://go.dev/dl/) 1.27+ and **git ≥ 2.38** (the broker
+refuses to start on older git — startup version check; see
+[provisioning](docs/provisioning.md)).
 
 ```sh
 go build ./cmd/git-broker-mcp
@@ -447,6 +449,12 @@ with rationale. Short version:
   and holds no signing key, so repos that require signed commits reject broker
   pushes. See [docs/known-limitations.md](docs/known-limitations.md).
 - Downstream sync (host → client) is patch-based.
+- **`fetch` prunes stale remote-tracking refs by default** (opt out per call
+  with `prune: false` or via `git.fetch_prune`); after a forge-side merge,
+  sync with `fetch` → `sync_branch` → `pull` — `pull` diffs the local branch
+  tip and reports `behind` when it lags its upstream tracking ref — then
+  `delete_local_branch` cleans up the merged local branch (guarded,
+  reflog-recoverable).
 - No hot-reload: config changes require restarting `serve`.
 - MCP sessions idle-expire after 4 hours, and a session ID is valid only with
   its creating token — both answer 404 and the client must re-initialize (some

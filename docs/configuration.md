@@ -58,16 +58,21 @@ Minimal example:
 | `git.timeout_seconds` | `30` | Per-command timeout |
 | `git.fetch_timeout_seconds` | `120` | Fetch timeout |
 | `git.fetch_throttle_seconds` | `30` | Min interval between fetches of one repo |
+| `git.fetch_prune` | `true` | Default for the `fetch` tool's `prune` input: prune remote-tracking refs for branches deleted on origin (`git fetch --prune`). Set `false` to keep stale refs; the tool input overrides per call |
 | `forge.gh_binary` / `forge.glab_binary` | PATH lookup (auto-discovered) | Absolute path overrides |
 | `forge.gh_config_dir` / `forge.glab_config_dir` | broker user's standard per-CLI dir | Credential config passed to the CLIs (host auth inherited). Not managed by the config editor |
 | `forge.merge_method` | `"merge"` | Default for `merge_pr`: `merge`/`squash`/`rebase` |
-| `forge.delete_branch` | `false` | Default for `merge_pr`'s delete_branch |
+| `forge.delete_branch` | `false` | Default for `merge_pr`'s delete_branch. The tool always passes an explicit value to the forge CLI (`--delete-branch=true\|false` for gh, `--remove-source-branch=true\|false` for glab). Caveat: GitHub's repo setting "Automatically delete head branches" is server-side and can still delete the branch even when false (cli/cli#11508); for GitLab's project-default interaction see the official glab/GitLab documentation |
 | `forge.timeout_seconds` | `60` | Per-command forge CLI timeout |
 | `archive.upload_max_mb` | `128` | Compressed archive size cap (MB), shared by `bootstrap_import` uploads and clone downloads |
 | `archive.file_max_mb` | `64` | Per-file expanded size cap (MB) on archive extraction |
 | `archive.total_max_mb` | `512` | Total expanded size cap (MB) on archive extraction |
 | `archive.max_entries` | `100000` | Maximum tar entries accepted on archive extraction (files, directories, symlinks and metadata headers alike) |
 | `identity_tools.enabled` | `false` | Gates `set_repo_identity` / `rewrite_unpushed_identity` (config editor, General section); takes effect after a broker restart |
+
+**Config editor platform note:** the native folder dialog needs PowerShell
+(Windows, always present), `osascript` (macOS, always present), or
+`zenity`/`kdialog` (Linux — install one, or type the path in the editor).
 
 ## Rotating a token secret
 

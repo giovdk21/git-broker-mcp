@@ -83,8 +83,16 @@ the link file:
   `verify`, `ci_status`, `list_prs`, `pr_comments`, `pr_status`, `pull`,
   `clone_repo`.
 - Commit tier (`read+commit`): `apply_commits`, `bootstrap_import`,
-  `switch_branch`, `create_branch`, `set_repo_identity`,
+  `switch_branch`, `create_branch`, `sync_branch`, `delete_local_branch`,
+  `set_repo_identity`,
   `rewrite_unpushed_identity` — mutate the host clone, never origin.
+  `sync_branch` fast-forwards a local branch to its upstream tracking ref
+  (call `fetch` first) — the repair after a forge-side merge left the local
+  branch stale; fast-forward only, refuses diverged branches and dirty
+  worktrees. `delete_local_branch` deletes a local branch only when its
+  content is contained in the default branch (trial merge against
+  `origin/<default>`); refuses the checked-out/default branch; never
+  touches origin.
   `set_repo_identity` sets the repo-local author identity (user.name/user.email),
   which wins over the config host_identity for later commits: always confirm
   the name and email with the user first and pass `confirm: true`.
@@ -102,6 +110,13 @@ the link file:
 
 Rules:
 
+- After a merge on the forge (via `merge_pr` or a human on the web UI, any
+  merge method): run `fetch` → `sync_branch <target>` → `pull` →
+  `delete_local_branch <source>` (optional cleanup). `fetch` prunes
+  remote-tracking refs for branches deleted on origin by default
+  (`prune: false` opts out); `pull` diffs the LOCAL branch tip and reports
+  `behind` when it lags its upstream tracking ref — `behind > 0` means
+  fetch + sync_branch are still needed.
 - When a linked project needs a local repo initialized (e.g. after obtaining
   the project content), initialize it with the host's branch name:
   `git init -b <default_branch>` using the `default_branch` advertised by

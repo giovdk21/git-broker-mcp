@@ -6,6 +6,10 @@ Runbook for setting up a fresh PC/VM (or an air-gapped host, or a custom
 behind it and the manual path when you prefer to do it by hand. It is linked
 from README *Getting started* step 1; use it alongside `init` either way.
 
+**Prerequisite:** git ≥ 2.38 on the broker host — the broker refuses to
+start on older git (startup version check; see
+[known-limitations.md](known-limitations.md)).
+
 ## What the broker HOME is
 
 Every git subprocess the broker runs gets an isolated, broker-owned `HOME`
