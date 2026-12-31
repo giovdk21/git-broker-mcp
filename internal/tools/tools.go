@@ -249,6 +249,19 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 		listRepos(d, tokenID)))
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "doctor",
+		Description: "Run a provisioning health check and return a FIXED set of aggregated pass/fail/skip lines (the count never changes with your repos or config) so the user can verify the broker was provisioned correctly: broker HOME, SSH known_hosts, origin connectivity per mechanism (https/ssh/local), gh/glab auth per forge, an optional linked-repo check, and two agent-reported client lines (skill active, project linked). Connectivity and forge lines aggregate over the repos this token can read: pass if all in scope pass, skip if none are in scope, fail if any fails — without naming which repo; per-repo detail is recorded in the broker audit log on the host. Details are hardcoded per failure class; no raw git output, origin URLs, or host paths are ever returned. Checks with needed=false are fine to fail when the user does not need them. Pass the optional repo argument (a repo ID from list_repos) to also check that one repo specifically, e.g. the linked project. Read-only; active checks run git ls-remote and gh/glab auth status through the broker's own credentials against configured origins only; results are cached for 60s per token. Requires the read tier.",
+	}, withGuard(d, tokenID, "doctor", acl.TierRead,
+		func(DoctorInput) string { return "" }, // no single target repo; handler filters per repo like list_repos
+		func(in DoctorInput) map[string]any {
+			if in.Repo != "" {
+				return map[string]any{"linked_repo": in.Repo}
+			}
+			return nil
+		},
+		doctor(d, tokenID)))
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "link_repo",
 		Description: "Link the client's current project to one of this token's repos: validates access and returns the exact .git-broker-mcp.local.json content plus instructions. The broker runs on the host and cannot write client files — the AGENT writes the returned content into the client project root after confirming with the user, and should suggest keeping the file out of version control (.gitignore or .git/info/exclude; it is per-user link state, never a secret store). Opting out needs no call: the agent writes {\"version\": 1, \"enabled\": false} itself. Requires the read tier.",
 	}, withGuard(d, tokenID, "link_repo", acl.TierRead,

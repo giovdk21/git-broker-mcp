@@ -421,6 +421,22 @@ func (e *Executor) preflight(ctx context.Context, repo repos.Repo, cli CLI) erro
 	return nil
 }
 
+// AuthStatus runs the CLI's auth status check for repo's origin host and
+// reports whether the host credential is currently accepted. Unlike the Run
+// preflight it neither consults nor populates the success cache: a
+// diagnostic must reflect the host's current state, not an earlier success
+// (the doctor tool re-checks after the operator fixes auth). Read-only.
+func (e *Executor) AuthStatus(ctx context.Context, repo repos.Repo, cli CLI) error {
+	args := []string{"auth", "status"}
+	if repo.Host != "" {
+		// Same host pinning as the preflight: check the origin host
+		// rather than whichever instance is the CLI default.
+		args = append(args, "--hostname", repo.Host)
+	}
+	_, err := e.runRaw(ctx, repo, cli, args...)
+	return err
+}
+
 // Run executes one forge CLI command targeting repo. The repo selector
 // (-R <repo slug>, appended so it works as either a persistent or subcommand
 // flag on both CLIs) and the host (GH_HOST / GITLAB_HOST) are derived from
