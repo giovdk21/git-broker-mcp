@@ -260,13 +260,7 @@ broker's audit log on the host if you need to find it). Lines marked
 lines are filled in by the agent itself (skill active, project linked).
 Paste this to your agent:
 
-> Run the broker's `doctor` tool, fill in the two agent-reported lines (is
-> the git-broker-client skill active in this client — not installed or
-> disabled counts as no? is this project linked and enabled via
-> .git-broker-mcp.local.json?), and show me the completed checklist —
-> anything that failed and what to fix. If a connectivity line failed and
-> you need to know which repo caused it, check the broker's audit log on
-> the host.
+> Run the git-broker-mcp's `doctor` tool and show me the completed checklist.
 
 ### 6. Optional: deeper end-to-end smoke test
 
