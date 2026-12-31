@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/giovdk21/git-broker-mcp/internal/gitx"
+	"github.com/giovdk21/git-broker-mcp/internal/repos"
 )
 
 // Doctor tool tests. Fully offline: origin checks use local-path remotes or
@@ -402,6 +403,7 @@ func TestClassifyOriginError(t *testing.T) {
 		{"dns failure", gitx.NewError(gitx.CodeGitError, "", "fatal: unable to access 'https://x/': Could not resolve host: x", false), classNetwork},
 		{"connection refused", gitx.NewError(gitx.CodeGitError, "", "ssh: connect to host 127.0.0.1 port 22: Connection refused", false), classNetwork},
 		{"not a repo", gitx.NewError(gitx.CodeGitError, "", "fatal: not a git repository", false), classGeneric},
+		{"403 embedded in a path", gitx.NewError(gitx.CodeGitError, "", "fatal: repository /srv/403mirror/app.git not found", false), classGeneric},
 		{"plain error", errors.New("boom"), classGeneric},
 	}
 	for _, c := range cases {
@@ -419,11 +421,14 @@ func TestOriginMechanism(t *testing.T) {
 		"ssh://git@example.com/org/app.git": "ssh",
 		"/tmp/local/app.git":                "local",
 		`C:\repos\app.git`:                  "local",
+		`C:\Users\foo@bar\repo`:             "local", // '@' inside a local path must not read as ssh
+		"../rel@path/app.git":               "local",
+		"git://example.com/org/app.git":     "local",
 		"file:///tmp/app.git":               "local",
 	}
 	for in, want := range cases {
-		if got := originMechanism(in); got != want {
-			t.Errorf("originMechanism(%q) = %q, want %q", in, got, want)
+		if got := repos.OriginMechanism(in); got != want {
+			t.Errorf("repos.OriginMechanism(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

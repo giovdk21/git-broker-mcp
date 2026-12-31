@@ -80,6 +80,41 @@ func ParseOrigin(raw string, overrides map[string]Forge) (slug, host string, for
 	return slug, host, classifyForge(host, overrides), true
 }
 
+// OriginMechanism labels the transport of an origin string the same way
+// ParseOrigin classifies it, so callers such as the doctor tool aggregate
+// checks under the same buckets as the scanner. Returns "https", "ssh", or
+// "local". The order mirrors ParseOrigin: URL forms first (gated on "://"),
+// then local paths, then scp-like syntax — so a local path containing '@'
+// (e.g. a Windows user directory) is never mislabeled ssh. The label never
+// echoes the origin itself: origins are operator-configured and may embed
+// credentials in userinfo.
+func OriginMechanism(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil {
+			// Unparseable URL form: ParseOrigin fails closed and the
+			// caller falls back to a local identity.
+			return "local"
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "http", "https":
+			return "https"
+		case "ssh":
+			return "ssh"
+		default: // git://, git+ssh://, file://, unhandled schemes — none are ssh
+			return "local"
+		}
+	}
+	if isLocalPath(raw) {
+		return "local"
+	}
+	if scpLike.MatchString(raw) {
+		return "ssh"
+	}
+	return "local"
+}
+
 // isLocalPath reports whether raw is a filesystem path rather than a remote
 // URL: absolute POSIX, ./-relative, ~-relative, Windows drive, or UNC.
 func isLocalPath(raw string) bool {

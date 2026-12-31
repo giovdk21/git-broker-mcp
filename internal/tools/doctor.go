@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -147,7 +148,7 @@ func runDoctorChecks(ctx context.Context, d *Deps, tokenID string, in DoctorInpu
 	// ssh remotes in scope (mechanism only — no subprocess needed).
 	sshSeen := false
 	for _, r := range granted {
-		if r.Origin != "" && originMechanism(r.Origin) == "ssh" {
+		if r.Origin != "" && repos.OriginMechanism(r.Origin) == "ssh" {
 			sshSeen = true
 			break
 		}
@@ -182,7 +183,7 @@ func runDoctorChecks(ctx context.Context, d *Deps, tokenID string, in DoctorInpu
 			if r.Origin == "" {
 				continue
 			}
-			mech := originMechanism(r.Origin)
+			mech := repos.OriginMechanism(r.Origin)
 			a := aggs[mech]
 			a.total++
 			// ls-remote through the same redacting wrapper fetch/push use:
@@ -289,7 +290,7 @@ func runDoctorChecks(ctx context.Context, d *Deps, tokenID string, in DoctorInpu
 		case d.Git == nil:
 			add("linked_repo", DoctorSkip, false, "no git executor configured on this broker")
 		default:
-			mech := originMechanism(lr.Origin)
+			mech := repos.OriginMechanism(lr.Origin)
 			if _, err := d.gitTimeout(ctx, *lr, d.Git.FetchTimeout, "ls-remote", "origin"); err != nil {
 				class := classifyOriginError(err)
 				d.doctorAudit(tokenID, lr.ID, "linked_repo", "error", class)
@@ -318,22 +319,10 @@ func runDoctorChecks(ctx context.Context, d *Deps, tokenID string, in DoctorInpu
 // mechLabel maps an origin mechanism to its human label.
 var mechLabel = map[string]string{"https": "https", "ssh": "ssh", "local": "local-path"}
 
-// originMechanism labels the transport of an origin URL without echoing
-// the URL itself — origins are operator-configured and may embed
-// credentials in userinfo.
-func originMechanism(origin string) string {
-	lower := strings.ToLower(strings.TrimSpace(origin))
-	switch {
-	case strings.HasPrefix(lower, "http://"), strings.HasPrefix(lower, "https://"):
-		return "https"
-	case strings.HasPrefix(lower, "ssh://"), strings.HasPrefix(lower, "git+ssh://"):
-		return "ssh"
-	case strings.Contains(lower, "@"): // scp-like syntax: [user@]host:path
-		return "ssh"
-	default:
-		return "local"
-	}
-}
+// doctorAuthStatusRE matches HTTP auth status codes as whole words, so a
+// "401" or "403" embedded in a sha, path, or other identifier does not
+// misfire the classification (same approach as internal/forge).
+var doctorAuthStatusRE = regexp.MustCompile(`\b(?:401|403)\b`)
 
 // classifyOriginError maps an executor error to a hardcoded failure class.
 // The raw error text is read only here, server-side, and never emitted.
@@ -350,7 +339,7 @@ func classifyOriginError(err error) string {
 	}
 	s := strings.ToLower(gerr.Stderr() + " " + gerr.Message())
 	switch {
-	case doctorContainsAny(s, "permission denied", "publickey", "authentication failed", "could not read username", "invalid credentials", "access denied", "unauthorized", "bad credentials", "401", "403"):
+	case doctorContainsAny(s, "permission denied", "publickey", "authentication failed", "could not read username", "invalid credentials", "access denied", "unauthorized", "bad credentials") || doctorAuthStatusRE.MatchString(s):
 		return classAuth
 	case doctorContainsAny(s, "could not resolve host", "failed to connect", "connection refused", "network is unreachable", "no route to host", "connection timed out", "unable to access"):
 		return classNetwork
