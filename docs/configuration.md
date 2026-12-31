@@ -41,7 +41,7 @@ Minimal example:
 |---|---|---|
 | `server.listen` | required | `host:port`, e.g. `"127.0.0.1:8765"` |
 | `server.endpoint` | required | MCP path, e.g. `"/mcp"` |
-| `server.allowed_origins` | none | Origin allowlist for browser clients; empty = no Origin check |
+| `server.allowed_origins` | none | Origin allowlist for browser clients; empty = cross-origin browser requests denied (fail-closed), requests without an `Origin` header pass |
 | `server.public_url` | derived from `listen` | Base URL for data-plane capability URLs; wildcards fall back to `127.0.0.1` with a warning |
 | `scan.roots` | required | Directories scanned for clones (must exist) |
 | `scan.max_depth` | `0` | Directory depth below each root; the editor defaults new configs to `3` |

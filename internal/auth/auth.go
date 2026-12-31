@@ -140,9 +140,12 @@ func (a *Authenticator) originAllowed(r *http.Request) bool {
 	if strings.EqualFold(u.Host, r.Host) {
 		// Same-host origin: the scheme must also match how the request
 		// arrived, so an http:// origin cannot ride on a TLS listener and
-		// vice versa. (Behind a TLS-terminating proxy r.TLS is nil, so a
-		// same-host https origin is rejected here — add it to
-		// allowed_origins instead.)
+		// vice versa. This branch returns before the allowed_origins lookup
+		// below, so the allowlist cannot override it: behind a TLS-terminating
+		// proxy r.TLS is nil and a same-host https origin is rejected here
+		// regardless of allowed_origins. The proxy template's Host rewrite
+		// (docs/reverse-proxy.md) is what makes the allowlist path reachable
+		// for browser clients.
 		switch u.Scheme {
 		case "http":
 			return r.TLS == nil

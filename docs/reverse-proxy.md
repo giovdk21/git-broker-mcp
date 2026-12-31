@@ -81,14 +81,19 @@ mode `0600`.
 
 Two further interactions to know about:
 
-- **`server.allowed_origins` sees the public origin.** Browser clients
-  connecting through the proxy present `Origin: https://192.168.1.10:8443`
-  (or `Origin: https://broker.example.lan` in the hostname style), so that
-  is the origin to allowlist (above). It must match `server.public_url`
-  exactly — same scheme, host, and port. Non-browser clients send no
-  `Origin` header and pass validation regardless. The proxy templates below
-  rewrite `Host` to the upstream, which is what makes this allowlist the
-  operative check for browser clients (see the Caddy notes).
+- **`server.allowed_origins` is matched against the request's `Origin`,
+  not against `server.public_url`.** Browser clients connecting through
+  the proxy present `Origin: https://192.168.1.10:8443` (or
+  `Origin: https://broker.example.lan` in the hostname style), so that is
+  the origin to allowlist (above). The code never consults
+  `server.public_url` for this check; in this guide's single-origin setup
+  the two happen to be the same origin, which is why the examples above
+  list it in both places. A browser client served from a different origin
+  (e.g. a separate console) needs that origin in the list as well.
+  Non-browser clients send no `Origin` header and pass validation
+  regardless. The proxy templates below rewrite `Host` to the upstream,
+  which is what makes this allowlist the operative check for browser
+  clients (see the Caddy notes).
 - **Rate limits key on the connection's remote address.** Behind a proxy
   every request arrives from the proxy's IP. Data-plane requests carrying a
   live capability are limited per IP+token (120 per sliding 60 s window), so
