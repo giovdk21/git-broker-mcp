@@ -69,7 +69,7 @@ func TestFetchNoOrigin(t *testing.T) {
 	d, _ := newNoOriginDeps(t)
 	_, err := callTool(t, fetchTool(d, "writer"), FetchInput{repoInput: repoInput{Repo: "no-remote/local/app"}})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeNoRemote {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeNoRemote {
 		t.Fatalf("err = %v, want code %q", err, CodeNoRemote)
 	}
 }
@@ -79,7 +79,7 @@ func TestPushNoOrigin(t *testing.T) {
 	d, _ := newNoOriginDeps(t)
 	_, err := callTool(t, pushTool(d, "writer"), PushInput{repoInput: repoInput{Repo: "no-remote/local/app"}, Branch: "main"})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeNoRemote {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeNoRemote {
 		t.Fatalf("err = %v, want code %q", err, CodeNoRemote)
 	}
 }

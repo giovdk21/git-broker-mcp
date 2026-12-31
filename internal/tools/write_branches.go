@@ -106,10 +106,10 @@ func createBranchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[CreateBranchIn
 		// means "absent"; timeouts and I/O failures must not be collapsed
 		// into "proceed to create".
 		if _, err := d.resolveBranch(ctx, repo, in.Branch); err == nil {
-			return nil, cout, &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("branch %q already exists on the host", in.Branch)}
+			return nil, cout, toolErr(CodeInvalidArg, fmt.Sprintf("branch %q already exists on the host", in.Branch))
 		} else {
 			var gerr *gitx.Error
-			if !errors.As(err, &gerr) || gerr.Code != CodeNotFound {
+			if !errors.As(err, &gerr) || gerr.Code() != CodeNotFound {
 				return nil, cout, err
 			}
 		}
@@ -139,7 +139,7 @@ func createBranchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[CreateBranchIn
 		head, err := d.resolveBranch(ctx, repo, in.Branch)
 		if err != nil {
 			var gerr *gitx.Error
-			if errors.As(err, &gerr) && gerr.Code == CodeNotFound {
+			if errors.As(err, &gerr) && gerr.Code() == CodeNotFound {
 				return nil, cout, nil
 			}
 			return nil, cout, err

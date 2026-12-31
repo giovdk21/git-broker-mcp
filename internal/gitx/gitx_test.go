@@ -75,11 +75,11 @@ func TestNewMissingConfiguredBinary(t *testing.T) {
 	if !errors.As(err, &gerr) {
 		t.Fatalf("error = %v, want *Error", err)
 	}
-	if gerr.Code != CodeBinaryNotFound {
-		t.Errorf("code = %q, want %q", gerr.Code, CodeBinaryNotFound)
+	if gerr.Code() != CodeBinaryNotFound {
+		t.Errorf("code = %q, want %q", gerr.Code(), CodeBinaryNotFound)
 	}
-	if !strings.Contains(gerr.Message, "no-such-git") {
-		t.Errorf("message %q should name the missing path", gerr.Message)
+	if !strings.Contains(gerr.Message(), "no-such-git") {
+		t.Errorf("message %q should name the missing path", gerr.Message())
 	}
 }
 
@@ -180,13 +180,13 @@ func TestGitErrorStructured(t *testing.T) {
 	if !errors.As(err, &gerr) {
 		t.Fatalf("error = %v, want *Error", err)
 	}
-	if gerr.Code != CodeGitError {
-		t.Errorf("code = %q, want %q", gerr.Code, CodeGitError)
+	if gerr.Code() != CodeGitError {
+		t.Errorf("code = %q, want %q", gerr.Code(), CodeGitError)
 	}
-	if gerr.Retryable {
+	if gerr.Retryable() {
 		t.Error("git_error should not be retryable")
 	}
-	if gerr.Stderr == "" {
+	if gerr.Stderr() == "" {
 		t.Error("stderr should be captured in the error")
 	}
 }
@@ -264,10 +264,10 @@ func TestTimeoutKill(t *testing.T) {
 	if !errors.As(err, &gerr) {
 		t.Fatalf("error = %v, want *Error", err)
 	}
-	if gerr.Code != CodeTimeout {
-		t.Errorf("code = %q, want %q", gerr.Code, CodeTimeout)
+	if gerr.Code() != CodeTimeout {
+		t.Errorf("code = %q, want %q", gerr.Code(), CodeTimeout)
 	}
-	if !gerr.Retryable {
+	if !gerr.Retryable() {
 		t.Error("timeout should be retryable")
 	}
 	if elapsed > 10*time.Second {
@@ -285,8 +285,8 @@ func TestExpiredContextIsTimeout(t *testing.T) {
 	if !errors.As(err, &gerr) {
 		t.Fatalf("error = %v, want *Error", err)
 	}
-	if gerr.Code != CodeTimeout {
-		t.Errorf("code = %q, want %q", gerr.Code, CodeTimeout)
+	if gerr.Code() != CodeTimeout {
+		t.Errorf("code = %q, want %q", gerr.Code(), CodeTimeout)
 	}
 }
 
@@ -302,8 +302,8 @@ func TestCancelledContext(t *testing.T) {
 	if !errors.As(err, &gerr) {
 		t.Fatalf("error = %v, want *Error", err)
 	}
-	if gerr.Code != CodeCancelled {
-		t.Errorf("code = %q, want %q", gerr.Code, CodeCancelled)
+	if gerr.Code() != CodeCancelled {
+		t.Errorf("code = %q, want %q", gerr.Code(), CodeCancelled)
 	}
 }
 
@@ -329,8 +329,8 @@ func TestTimeoutKillsProcessTree(t *testing.T) {
 	if !errors.As(err, &gerr) {
 		t.Fatalf("error = %v, want *Error", err)
 	}
-	if gerr.Code != CodeTimeout {
-		t.Fatalf("code = %q, want %q", gerr.Code, CodeTimeout)
+	if gerr.Code() != CodeTimeout {
+		t.Fatalf("code = %q, want %q", gerr.Code(), CodeTimeout)
 	}
 	data, err := os.ReadFile(pidFile)
 	if err != nil {
@@ -372,8 +372,8 @@ func TestArgvLiteralNoShell(t *testing.T) {
 	if !errors.As(err, &gerr) {
 		t.Fatalf("error = %v, want *Error", err)
 	}
-	if !strings.Contains(gerr.Message, arg) && !strings.Contains(gerr.Stderr, arg) {
-		t.Errorf("literal arg missing from error: msg=%q stderr=%q", gerr.Message, gerr.Stderr)
+	if !strings.Contains(gerr.Message(), arg) && !strings.Contains(gerr.Stderr(), arg) {
+		t.Errorf("literal arg missing from error: msg=%q stderr=%q", gerr.Message(), gerr.Stderr())
 	}
 
 	// An argument with spaces must stay a single argv element.
@@ -676,11 +676,16 @@ func TestErrorRedactionAtConstruction(t *testing.T) {
 	if !errors.As(err, &gerr) {
 		t.Fatalf("error = %v, want *Error", err)
 	}
-	if strings.Contains(gerr.Stderr, "topsecret") || strings.Contains(gerr.Error(), "topsecret") {
-		t.Errorf("stderr not redacted: %q", gerr.Stderr)
+	if strings.Contains(gerr.Stderr(), "topsecret") || strings.Contains(gerr.Error(), "topsecret") {
+		t.Errorf("stderr not redacted: %q", gerr.Stderr())
 	}
-	if !strings.Contains(gerr.Stderr, "<redacted>@") {
-		t.Errorf("stderr missing redaction marker: %q", gerr.Stderr)
+	if !strings.Contains(gerr.Stderr(), "<redacted>@") {
+		t.Errorf("stderr missing redaction marker: %q", gerr.Stderr())
+	}
+	// Client-visible text never carries stderr (G8): the raw git output
+	// stays server-side via Stderr() only.
+	if strings.Contains(gerr.Error(), "Could not resolve host") {
+		t.Errorf("client-visible Error() must not include stderr: %q", gerr.Error())
 	}
 
 	// Message path: the URL travels in argv, which the timeout Message
@@ -695,13 +700,13 @@ func TestErrorRedactionAtConstruction(t *testing.T) {
 	if !errors.As(err, &gerr) {
 		t.Fatalf("error = %v, want *Error", err)
 	}
-	if gerr.Code != CodeTimeout {
-		t.Fatalf("code = %q, want %q", gerr.Code, CodeTimeout)
+	if gerr.Code() != CodeTimeout {
+		t.Fatalf("code = %q, want %q", gerr.Code(), CodeTimeout)
 	}
-	if strings.Contains(gerr.Message, "topsecret") || strings.Contains(gerr.Error(), "topsecret") {
-		t.Errorf("message not redacted: %q", gerr.Message)
+	if strings.Contains(gerr.Message(), "topsecret") || strings.Contains(gerr.Error(), "topsecret") {
+		t.Errorf("message not redacted: %q", gerr.Message())
 	}
-	if !strings.Contains(gerr.Message, "<redacted>@") {
-		t.Errorf("message missing redaction marker: %q", gerr.Message)
+	if !strings.Contains(gerr.Message(), "<redacted>@") {
+		t.Errorf("message missing redaction marker: %q", gerr.Message())
 	}
 }

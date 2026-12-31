@@ -117,7 +117,7 @@ func TestCloneRepoEmptyRepo(t *testing.T) {
 
 	_, err := callTool(t, cloneRepo(d, "reader"), CloneRepoInput{repoInput: repoInput{Repo: "no-remote/local/empty"}})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeNotFound {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeNotFound {
 		t.Fatalf("err = %v, want not_found for empty repo", err)
 	}
 }
@@ -179,7 +179,7 @@ func TestCloneRepoCap(t *testing.T) {
 
 	_, err := callTool(t, cloneRepo(d, "reader"), CloneRepoInput{repoInput: repoInput{Repo: "no-remote/local/app"}})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeTooLarge {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeTooLarge {
 		t.Fatalf("err = %v, want too_large over the compressed cap", err)
 	}
 }

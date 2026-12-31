@@ -6,8 +6,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 )
 
 // FetchInput is the input for the fetch tool.
@@ -83,7 +81,7 @@ func fetchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[FetchInput, FetchOutp
 		// a clear error instead of git's cryptic 'origin does not appear
 		// to be a git repository'.
 		if repo.Origin == "" {
-			return nil, out, &gitx.Error{Code: CodeNoRemote, Message: "repo has no origin remote on the host; fetch is unavailable (add an origin remote to enable sync)"}
+			return nil, out, toolErr(CodeNoRemote, "repo has no origin remote on the host; fetch is unavailable (add an origin remote to enable sync)")
 		}
 
 		// Resolve the effective prune setting BEFORE the throttle check so

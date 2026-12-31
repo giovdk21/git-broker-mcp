@@ -57,38 +57,58 @@ const (
 )
 
 // Error is a structured tool/executor failure: stable code, human message,
-// retryable hint, and capped stderr. Message and Stderr are URL-userinfo-
-// redacted at construction (newError) so no caller can leak origin
-// credentials to clients or the audit log by forgetting to scrub (threat
-// model G8).
+// retryable hint, and capped stderr.
+//
+// Fields are unexported: the only way to construct an Error outside this
+// package is NewError, which URL-userinfo-redacts message and stderr at
+// construction, so no call site can leak origin credentials to clients or
+// the audit log by forgetting to scrub (threat model G8). The compiler
+// rejects any direct construction outside gitx.
+//
+// Error() returns the client-safe text (code, message, retryable) and never
+// includes stderr; Stderr() exposes the redacted stderr for server-side use
+// (audit log, doctor classification) only.
 type Error struct {
-	Code      string
-	Message   string
-	Retryable bool
-	Stderr    string
+	code      string
+	message   string
+	retryable bool
+	stderr    string
 }
 
+// NewError is the only constructor for Error. It URL-userinfo-redacts
+// message and stderr at construction. Every executor error path goes
+// through it, so redaction cannot be forgotten at a call site.
+func NewError(code, message, stderr string, retryable bool) *Error {
+	return &Error{
+		code:      code,
+		message:   RedactURLs(message),
+		retryable: retryable,
+		stderr:    RedactURLs(stderr),
+	}
+}
+
+// Code returns the stable error code.
+func (e *Error) Code() string { return e.code }
+
+// Message returns the redacted human message.
+func (e *Error) Message() string { return e.message }
+
+// Retryable reports whether the operation can be retried.
+func (e *Error) Retryable() bool { return e.retryable }
+
+// Stderr returns the redacted captured stderr. Server-side only (audit
+// log, doctor classification): Error() never includes it, so raw
+// subprocess output cannot reach MCP clients through error text.
+func (e *Error) Stderr() string { return e.stderr }
+
+// Error returns the client-safe text: code, message, retryable hint. It
+// never includes stderr (threat model G8).
 func (e *Error) Error() string {
-	s := e.Code + ": " + e.Message
-	if e.Retryable {
+	s := e.code + ": " + e.message
+	if e.retryable {
 		s += " (retryable)"
 	}
-	if e.Stderr != "" {
-		s += ": " + e.Stderr
-	}
 	return s
-}
-
-// newError builds an Error with URL userinfo redacted from Message and
-// Stderr at construction. Every executor error path goes through it, so
-// redaction cannot be forgotten at a call site.
-func newError(code, message, stderr string, retryable bool) *Error {
-	return &Error{
-		Code:      code,
-		Message:   RedactURLs(message),
-		Retryable: retryable,
-		Stderr:    RedactURLs(stderr),
-	}
 }
 
 // Result is the captured output of one command.
@@ -334,22 +354,16 @@ func ResolveBinary(configured, name string) (string, error) {
 			if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
 				abs, err := filepath.Abs(c)
 				if err != nil {
-					return "", &Error{Code: CodeBinaryNotFound, Message: fmt.Sprintf("resolve %s: %v", c, err)}
+					return "", NewError(CodeBinaryNotFound, fmt.Sprintf("resolve %s: %v", c, err), "", false)
 				}
 				return abs, nil
 			}
 		}
-		return "", &Error{
-			Code:    CodeBinaryNotFound,
-			Message: fmt.Sprintf("configured %s binary not found at %q (tried %s)", name, configured, strings.Join(candidates, ", ")),
-		}
+		return "", NewError(CodeBinaryNotFound, fmt.Sprintf("configured %s binary not found at %q (tried %s)", name, configured, strings.Join(candidates, ", ")), "", false)
 	}
 	path, err := exec.LookPath(name)
 	if err != nil {
-		return "", &Error{
-			Code:    CodeBinaryNotFound,
-			Message: fmt.Sprintf("%s binary not found on PATH; set git.binary in the config to an absolute path", name),
-		}
+		return "", NewError(CodeBinaryNotFound, fmt.Sprintf("%s binary not found on PATH; set git.binary in the config to an absolute path", name), "", false)
 	}
 	return path, nil
 }
@@ -463,7 +477,7 @@ func (e *Executor) runWriter(ctx context.Context, dir string, timeout time.Durat
 
 	if err := cmd.Start(); err != nil {
 		res.Stderr = RedactURLs(errBuf.buf.String())
-		return res, newError(CodeGitError, fmt.Sprintf("start %s: %v", filepath.Base(bin), err), clip(res.Stderr, stderrInError), false)
+		return res, NewError(CodeGitError, fmt.Sprintf("start %s: %v", filepath.Base(bin), err), clip(res.Stderr, stderrInError), false)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -477,17 +491,17 @@ func (e *Executor) runWriter(ctx context.Context, dir string, timeout time.Durat
 	res.Stderr = RedactURLs(errBuf.buf.String())
 
 	if ctx.Err() == context.DeadlineExceeded {
-		return res, newError(CodeTimeout, fmt.Sprintf("command timed out after %s: %s %s", timeout, filepath.Base(bin), strings.Join(args, " ")), clip(res.Stderr, stderrInError), true)
+		return res, NewError(CodeTimeout, fmt.Sprintf("command timed out after %s: %s %s", timeout, filepath.Base(bin), strings.Join(args, " ")), clip(res.Stderr, stderrInError), true)
 	}
 	if ctx.Err() == context.Canceled {
-		return res, newError(CodeCancelled, fmt.Sprintf("command cancelled: %s %s", filepath.Base(bin), strings.Join(args, " ")), clip(res.Stderr, stderrInError), false)
+		return res, NewError(CodeCancelled, fmt.Sprintf("command cancelled: %s %s", filepath.Base(bin), strings.Join(args, " ")), clip(res.Stderr, stderrInError), false)
 	}
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) {
-			return res, newError(CodeGitError, fmt.Sprintf("%s %s failed: %s", filepath.Base(bin), strings.Join(args, " "), exitErr.ProcessState), clip(res.Stderr, stderrInError), false)
+			return res, NewError(CodeGitError, fmt.Sprintf("%s %s failed: %s", filepath.Base(bin), strings.Join(args, " "), exitErr.ProcessState), clip(res.Stderr, stderrInError), false)
 		}
-		return res, newError(CodeGitError, fmt.Sprintf("run %s: %v", filepath.Base(bin), runErr), clip(res.Stderr, stderrInError), false)
+		return res, NewError(CodeGitError, fmt.Sprintf("run %s: %v", filepath.Base(bin), runErr), clip(res.Stderr, stderrInError), false)
 	}
 	return res, nil
 }
@@ -535,7 +549,7 @@ func (e *Executor) GitToFile(ctx context.Context, dir string, timeout time.Durat
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return 0, "", false, newError(CodeGitError, fmt.Sprintf("create spool file: %v", err), "", false)
+		return 0, "", false, NewError(CodeGitError, fmt.Sprintf("create spool file: %v", err), "", false)
 	}
 	defer func() {
 		f.Close()
@@ -549,7 +563,7 @@ func (e *Executor) GitToFile(ctx context.Context, dir string, timeout time.Durat
 		return 0, "", false, err
 	}
 	if err = f.Close(); err != nil {
-		return 0, "", false, newError(CodeGitError, fmt.Sprintf("close spool file: %v", err), "", false)
+		return 0, "", false, NewError(CodeGitError, fmt.Sprintf("close spool file: %v", err), "", false)
 	}
 	return w.n, hex.EncodeToString(w.h.Sum(nil)), w.truncated, nil
 }

@@ -7,6 +7,7 @@ package tools
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -609,10 +610,7 @@ func withGuard[In, Out any](d *Deps, tokenID, tool string, required acl.Tier, re
 				Params: map[string]any{"required_tier": required.String()},
 				Error:  "acl denied",
 			})
-			return nil, zero, &gitx.Error{
-				Code:    CodeAuthzDenied,
-				Message: fmt.Sprintf("token %q does not have %s access to repo %q", tokenID, required, repoID),
-			}
+			return nil, zero, toolErr(CodeAuthzDenied, fmt.Sprintf("token %q does not have %s access to repo %q", tokenID, required, repoID))
 		}
 		result, out, err := next(ctx, req, in)
 		ev := audit.Event{Token: tokenID, Repo: repoID, Tool: tool, Status: "ok"}
@@ -621,7 +619,14 @@ func withGuard[In, Out any](d *Deps, tokenID, tool string, required acl.Tier, re
 		}
 		if err != nil {
 			ev.Status = "error"
+			// Client-bound text never includes git stderr
+			// (gitx.Error.Error); the audit log keeps the full
+			// server-side detail (threat model G8).
 			ev.Error = err.Error()
+			var gerr *gitx.Error
+			if errors.As(err, &gerr) && gerr.Stderr() != "" {
+				ev.Error += ": " + gerr.Stderr()
+			}
 		}
 		d.Audit.Log(ev)
 		return result, out, err

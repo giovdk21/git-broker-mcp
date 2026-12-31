@@ -128,7 +128,7 @@ func (p *parsedPatch) hasChanges() bool {
 
 // invalidPatch builds the structured error for a rejected patch.
 func invalidPatch(msg string) *gitx.Error {
-	return &gitx.Error{Code: CodeInvalidArg, Message: "invalid patch: " + msg}
+	return toolErr(CodeInvalidArg, "invalid patch: "+msg)
 }
 
 // parsePatch parses and hardens one commit's patch. It is pure (no git, no
@@ -172,9 +172,9 @@ func parsePatch(patch string) (*parsedPatch, error) {
 		if err != nil {
 			var gerr *gitx.Error
 			if errors.As(err, &gerr) {
-				cpy := *gerr
-				cpy.Message = fmt.Sprintf("section %d: %s", i+1, gerr.Message)
-				return nil, &cpy
+				// Re-wrap through the constructor — the only construction
+				// path — preserving code/stderr/retryable (G8).
+				return nil, gitx.NewError(gerr.Code(), fmt.Sprintf("section %d: %s", i+1, gerr.Message()), gerr.Stderr(), gerr.Retryable())
 			}
 			return nil, invalidPatch(fmt.Sprintf("section %d: %v", i+1, err))
 		}
@@ -787,7 +787,7 @@ func fsCaseInsensitive(dir string) bool {
 func checkWorktreeChains(repoPath string, sections []patchSection) error {
 	root, err := filepath.EvalSymlinks(repoPath)
 	if err != nil {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("resolve repo path: %v", err)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("resolve repo path: %v", err))
 	}
 	for _, sec := range sections {
 		for _, p := range []string{sec.oldPath, sec.newPath} {
@@ -811,20 +811,14 @@ func checkOneChain(root, repoPath, rel string, written bool) error {
 		if fi, err := os.Lstat(full); err == nil && fi.Mode()&os.ModeSymlink != 0 {
 			resolved, rerr := filepath.EvalSymlinks(full)
 			if rerr != nil || !withinRoot(root, resolved) {
-				return &gitx.Error{
-					Code:    CodeInvalidArg,
-					Message: fmt.Sprintf("path %q crosses symlink %q which points outside the worktree", rel, dir),
-				}
+				return toolErr(CodeInvalidArg, fmt.Sprintf("path %q crosses symlink %q which points outside the worktree", rel, dir))
 			}
 		}
 	}
 	if written {
 		full := filepath.Join(repoPath, filepath.FromSlash(rel))
 		if fi, err := os.Lstat(full); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-			return &gitx.Error{
-				Code:    CodeInvalidArg,
-				Message: fmt.Sprintf("path %q exists on disk as a symlink; refusing to write through it", rel),
-			}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("path %q exists on disk as a symlink; refusing to write through it", rel))
 		}
 	}
 	return nil

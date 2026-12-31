@@ -38,10 +38,7 @@ type repoInput struct {
 func (d *Deps) findRepo(id string) (repos.Repo, error) {
 	r, ok := d.Scanner.Find(id)
 	if !ok {
-		return repos.Repo{}, &gitx.Error{
-			Code:    CodeRepoNotFound,
-			Message: fmt.Sprintf("repo %q is not discovered on this broker (check list_repos)", id),
-		}
+		return repos.Repo{}, toolErr(CodeRepoNotFound, fmt.Sprintf("repo %q is not discovered on this broker (check list_repos)", id))
 	}
 	return r, nil
 }
@@ -74,22 +71,19 @@ func isBackupRefName(name string) bool {
 // be parsed as a git option, so the pattern is the guard.
 func validateRef(ref string) error {
 	if ref == "" {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "ref must not be empty"}
+		return toolErr(CodeInvalidArg, "ref must not be empty")
 	}
 	if len(ref) > 200 {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "ref is too long (max 200 characters)"}
+		return toolErr(CodeInvalidArg, "ref is too long (max 200 characters)")
 	}
 	if strings.Contains(ref, "..") {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid ref %q: ranges (a..b) are not accepted", ref)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("invalid ref %q: ranges (a..b) are not accepted", ref))
 	}
 	if isBackupRefName(ref) {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid ref %q: the %q namespace is reserved for broker-internal snapshots", ref, backupNamespace)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("invalid ref %q: the %q namespace is reserved for broker-internal snapshots", ref, backupNamespace))
 	}
 	if !refPattern.MatchString(ref) {
-		return &gitx.Error{
-			Code:    CodeInvalidArg,
-			Message: fmt.Sprintf("invalid ref %q: use a branch name, tag, HEAD, or hex sha (optionally with ~N or ^N)", ref),
-		}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("invalid ref %q: use a branch name, tag, HEAD, or hex sha (optionally with ~N or ^N)", ref))
 	}
 	return nil
 }
@@ -99,25 +93,25 @@ func validateRef(ref string) error {
 // colons (ambiguous on Windows and in rev:path syntax).
 func validateRepoPath(p string) error {
 	if p == "" {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "path must not be empty"}
+		return toolErr(CodeInvalidArg, "path must not be empty")
 	}
 	if len(p) > 1024 {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "path is too long (max 1024 characters)"}
+		return toolErr(CodeInvalidArg, "path is too long (max 1024 characters)")
 	}
 	if strings.HasPrefix(p, "/") || strings.HasPrefix(p, `\`) || regexp.MustCompile(`^[A-Za-z]:`).MatchString(p) {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("path %q must be repo-relative", p)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("path %q must be repo-relative", p))
 	}
 	if strings.ContainsAny(p, `\:`) {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("path %q must not contain backslashes or colons", p)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("path %q must not contain backslashes or colons", p))
 	}
 	for _, seg := range strings.Split(p, "/") {
 		switch {
 		case seg == "", seg == ".":
-			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("path %q contains an empty or '.' segment", p)}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("path %q contains an empty or '.' segment", p))
 		case seg == "..":
-			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("path %q contains '..' traversal", p)}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("path %q contains '..' traversal", p))
 		case strings.EqualFold(seg, ".git"):
-			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("path %q touches .git internals", p)}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("path %q touches .git internals", p))
 		}
 	}
 	return nil
@@ -135,7 +129,7 @@ func validateWritePath(p string) error {
 	}
 	for _, seg := range strings.Split(p, "/") {
 		if strings.EqualFold(seg, ".gitmodules") {
-			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("path %q touches .gitmodules (submodule configuration)", p)}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("path %q touches .gitmodules (submodule configuration)", p))
 		}
 	}
 	return nil
@@ -164,26 +158,26 @@ func (d *Deps) gitStdin(ctx context.Context, repo repos.Repo, input []byte, args
 // fully in memory.
 func (d *Deps) gitCaptureLimit(ctx context.Context, repo repos.Repo, limit int64, args ...string) (gitx.Result, error) {
 	if d.Git == nil {
-		return gitx.Result{}, &gitx.Error{Code: gitx.CodeGitError, Message: "git executor is not configured"}
+		return gitx.Result{}, toolErr(gitx.CodeGitError, "git executor is not configured")
 	}
 	res, err := d.Git.GitCaptureLimit(ctx, repo.Path, d.Git.Timeout, limit, args...)
 	res.Stderr = gitx.RedactURLs(res.Stderr)
-	if err != nil {
-		var gerr *gitx.Error
-		if errors.As(err, &gerr) {
-			cpy := *gerr
-			cpy.Stderr = gitx.RedactURLs(gerr.Stderr)
-			err = &cpy
-		}
-	}
 	return res, err
+}
+
+// toolErr builds a message-only tool error through gitx.NewError — the only
+// construction path — so every client-bound error is URL-userinfo-redacted
+// at construction (threat model G8). Errors that carry git stderr use
+// gitx.NewError directly with the stderr argument.
+func toolErr(code, message string) *gitx.Error {
+	return gitx.NewError(code, message, "", false)
 }
 
 // runGit is the shared git invocation path: nil executor check, execution,
 // and URL redaction of anything that reaches clients or the audit log.
 func (d *Deps) runGit(ctx context.Context, repo repos.Repo, timeout time.Duration, stdin []byte, args ...string) (gitx.Result, error) {
 	if d.Git == nil {
-		return gitx.Result{}, &gitx.Error{Code: gitx.CodeGitError, Message: "git executor is not configured"}
+		return gitx.Result{}, toolErr(gitx.CodeGitError, "git executor is not configured")
 	}
 	var res gitx.Result
 	var err error
@@ -193,14 +187,6 @@ func (d *Deps) runGit(ctx context.Context, repo repos.Repo, timeout time.Duratio
 		res, err = d.Git.GitTimeout(ctx, repo.Path, timeout, args...)
 	}
 	res.Stderr = gitx.RedactURLs(res.Stderr)
-	if err != nil {
-		var gerr *gitx.Error
-		if errors.As(err, &gerr) {
-			cpy := *gerr
-			cpy.Stderr = gitx.RedactURLs(gerr.Stderr)
-			err = &cpy
-		}
-	}
 	return res, err
 }
 
@@ -263,7 +249,7 @@ var hexSHAPattern = regexp.MustCompile(`^[0-9a-fA-F]{40}([0-9a-fA-F]{24})?$`)
 // validateHexSHA checks a client-supplied commit sha.
 func validateHexSHA(sha, what string) error {
 	if !hexSHAPattern.MatchString(sha) {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("%s must be a full hex commit sha (40 or 64 characters), got %q", what, sha)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("%s must be a full hex commit sha (40 or 64 characters), got %q", what, sha))
 	}
 	return nil
 }
@@ -277,10 +263,7 @@ func (d *Deps) requireClean(ctx context.Context, repo repos.Repo) error {
 		return err
 	}
 	if strings.TrimSpace(res.Stdout) != "" {
-		return &gitx.Error{
-			Code:    CodeHostDirty,
-			Message: "host working tree is not clean; write operations are refused until the host tree is clean",
-		}
+		return toolErr(CodeHostDirty, "host working tree is not clean; write operations are refused until the host tree is clean")
 	}
 	return nil
 }
@@ -291,22 +274,22 @@ func (d *Deps) requireClean(ctx context.Context, repo repos.Repo) error {
 // sha-looking names (ambiguous with commit shas in rev-parse).
 func (d *Deps) checkBranchName(ctx context.Context, repo repos.Repo, name string) error {
 	if name == "" {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "branch must not be empty"}
+		return toolErr(CodeInvalidArg, "branch must not be empty")
 	}
 	if len(name) > 200 {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "branch name is too long (max 200 characters)"}
+		return toolErr(CodeInvalidArg, "branch name is too long (max 200 characters)")
 	}
 	if strings.HasPrefix(name, "-") {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid branch name %q: must not start with '-'", name)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("invalid branch name %q: must not start with '-'", name))
 	}
 	if hexSHAPattern.MatchString(name) {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid branch name %q: looks like a commit sha", name)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("invalid branch name %q: looks like a commit sha", name))
 	}
 	if isBackupRefName(name) {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid branch name %q: the %q namespace is reserved for broker-internal snapshots", name, backupNamespace)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("invalid branch name %q: the %q namespace is reserved for broker-internal snapshots", name, backupNamespace))
 	}
 	if _, err := d.git(ctx, repo, "check-ref-format", "--branch", name); err != nil {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid branch name %q", name)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("invalid branch name %q", name))
 	}
 	return nil
 }
@@ -329,14 +312,10 @@ func (d *Deps) resolveBranch(ctx context.Context, repo repos.Repo, branch string
 	res, err := d.git(ctx, repo, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}")
 	if err != nil {
 		var gerr *gitx.Error
-		if errors.As(err, &gerr) && (gerr.Code == gitx.CodeTimeout || gerr.Code == gitx.CodeCancelled) {
+		if errors.As(err, &gerr) && (gerr.Code() == gitx.CodeTimeout || gerr.Code() == gitx.CodeCancelled) {
 			return "", err
 		}
-		return "", &gitx.Error{
-			Code:    CodeNotFound,
-			Message: fmt.Sprintf("branch %q does not exist on the host", branch),
-			Stderr:  res.Stderr,
-		}
+		return "", gitx.NewError(CodeNotFound, fmt.Sprintf("branch %q does not exist on the host", branch), res.Stderr, false)
 	}
 	return trimLine(res.Stdout), nil
 }
@@ -400,10 +379,7 @@ func (d *Deps) checkIgnoredOverwrite(ctx context.Context, repo repos.Repo, targe
 	}
 	if len(hits) > 0 {
 		sort.Strings(hits)
-		return &gitx.Error{
-			Code:    CodeHostDirty,
-			Message: fmt.Sprintf("checkout would overwrite %d ignored file(s) (e.g. %q); move or remove them first", len(hits), hits[0]),
-		}
+		return toolErr(CodeHostDirty, fmt.Sprintf("checkout would overwrite %d ignored file(s) (e.g. %q); move or remove them first", len(hits), hits[0]))
 	}
 	return nil
 }

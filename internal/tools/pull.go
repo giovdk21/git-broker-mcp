@@ -30,11 +30,11 @@ type DownloadInfo struct {
 // instruction.
 func downloadInfo(d *Deps, tokenID, repoID, op string, content []byte) (*DownloadInfo, error) {
 	if d.DataPlane == nil {
-		return nil, &gitx.Error{Code: gitx.CodeGitError, Message: "data plane is not configured on this broker"}
+		return nil, toolErr(gitx.CodeGitError, "data plane is not configured on this broker")
 	}
 	ins, err := d.DataPlane.BeginDownload(tokenID, repoID, op, content)
 	if err != nil {
-		return nil, &gitx.Error{Code: gitx.CodeGitError, Message: "begin download: " + err.Error()}
+		return nil, toolErr(gitx.CodeGitError, "begin download: "+err.Error())
 	}
 	return &DownloadInfo{
 		URL:       ins.URL,
@@ -93,7 +93,7 @@ func pullTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PullInput, PullOutput]
 			return nil, out, err
 		}
 		if _, err := d.git(ctx, repo, "rev-parse", "--verify", in.BaseSHA+"^{commit}"); err != nil {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("base_sha %s is not known on this host", in.BaseSHA)}
+			return nil, out, toolErr(CodeInvalidArg, fmt.Sprintf("base_sha %s is not known on this host", in.BaseSHA))
 		}
 
 		out.Branch = in.Branch
@@ -147,10 +147,7 @@ func pullTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PullInput, PullOutput]
 			return nil, out, err
 		}
 		if res.Truncated || len(res.Stdout) > maxDownloadBytes {
-			return nil, out, &gitx.Error{
-				Code:    CodeTooLarge,
-				Message: fmt.Sprintf("diff from %s to %s exceeds the %d byte download limit; sync in smaller steps or ask the operator", in.BaseSHA, head, maxDownloadBytes),
-			}
+			return nil, out, toolErr(CodeTooLarge, fmt.Sprintf("diff from %s to %s exceeds the %d byte download limit; sync in smaller steps or ask the operator", in.BaseSHA, head, maxDownloadBytes))
 		}
 		dl, err := downloadInfo(d, tokenID, repo.ID, "pull", []byte(res.Stdout))
 		if err != nil {

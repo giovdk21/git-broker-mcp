@@ -5,8 +5,6 @@ import (
 	"fmt"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 )
 
 // PushInput is the input for the push tool.
@@ -39,7 +37,7 @@ func pushTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PushInput, PushOutput]
 		// A repo without an origin remote has nowhere to push: fail with
 		// a clear error instead of git's cryptic failure.
 		if repo.Origin == "" {
-			return nil, out, &gitx.Error{Code: CodeNoRemote, Message: "repo has no origin remote on the host; push is unavailable (add an origin remote to enable sync)"}
+			return nil, out, toolErr(CodeNoRemote, "repo has no origin remote on the host; push is unavailable (add an origin remote to enable sync)")
 		}
 
 		if err := d.checkBranchName(ctx, repo, in.Branch); err != nil {
@@ -53,7 +51,7 @@ func pushTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PushInput, PushOutput]
 		// (internal/acl). Force-push does not exist — the broker never
 		// rewrites published history.
 		if err := d.ACL.CheckPush(tokenID, in.Branch); err != nil {
-			return nil, out, &gitx.Error{Code: CodePushDenied, Message: err.Error()}
+			return nil, out, toolErr(CodePushDenied, err.Error())
 		}
 
 		args := []string{"push"}

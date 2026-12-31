@@ -255,11 +255,11 @@ func TestSetRepoIdentityDisabledByOperator(t *testing.T) {
 		Confirm:   true,
 	})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeAuthzDenied {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeAuthzDenied {
 		t.Fatalf("err = %v, want authz_denied", err)
 	}
-	if !strings.Contains(gerr.Message, "identity_tools.enabled") {
-		t.Errorf("message missing enable instructions: %s", gerr.Message)
+	if !strings.Contains(gerr.Message(), "identity_tools.enabled") {
+		t.Errorf("message missing enable instructions: %s", gerr.Message())
 	}
 	// No mutation: the repo-local identity is untouched.
 	if got := gitOut(t, f.host, "config", "--local", "user.name"); got != "Test User" {

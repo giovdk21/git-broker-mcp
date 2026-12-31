@@ -375,7 +375,7 @@ func TestApplyCommitsMetadataValidation(t *testing.T) {
 			tc.mutate(&in)
 			_, err := callTool(t, applyCommits(d, "writer"), in)
 			var gerr *gitx.Error
-			if !errors.As(err, &gerr) || gerr.Code != tc.wantCode {
+			if !errors.As(err, &gerr) || gerr.Code() != tc.wantCode {
 				t.Fatalf("err = %v, want code %q", err, tc.wantCode)
 			}
 		})
@@ -405,17 +405,17 @@ func TestApplyCommitsDiverged(t *testing.T) {
 	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"second"}, [][]byte{patch})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeDiverged {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeDiverged {
 		t.Fatalf("err = %v, want code %q", err, CodeDiverged)
 	}
-	if !strings.Contains(gerr.Message, "does not match host HEAD") {
-		t.Errorf("message %q lacks divergence info", gerr.Message)
+	if !strings.Contains(gerr.Message(), "does not match host HEAD") {
+		t.Errorf("message %q lacks divergence info", gerr.Message())
 	}
 	// Unknown base sha is an invalid argument, not a divergence.
 	_, err = applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main",
 		"1111111111111111111111111111111111111111"),
 		[]string{"second"}, [][]byte{patch})
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
 		t.Fatalf("err = %v, want code %q", err, CodeInvalidArg)
 	}
 }
@@ -436,7 +436,7 @@ func TestApplyCommitsRefusesDirtyHost(t *testing.T) {
 	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"second"}, [][]byte{[]byte(formatPatch(t, client, sha))})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeHostDirty {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeHostDirty {
 		t.Fatalf("err = %v, want code %q", err, CodeHostDirty)
 	}
 	if got := gitOut(t, host, "rev-parse", "HEAD"); got != base {
@@ -527,7 +527,7 @@ func TestApplyCommitsConcurrency(t *testing.T) {
 		switch {
 		case err == nil:
 			okCount++
-		case errors.As(err, &gerr) && gerr.Code == CodeDiverged:
+		case errors.As(err, &gerr) && gerr.Code() == CodeDiverged:
 			divergedCount++
 		default:
 			t.Errorf("unexpected error: %v", err)
@@ -1034,11 +1034,11 @@ func TestBootstrapNonEmptyRefused(t *testing.T) {
 	base := gitOut(t, host, "rev-parse", "HEAD")
 	_, err := applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", ""), messages, patches)
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
 		t.Fatalf("err = %v, want invalid_argument", err)
 	}
-	if !strings.Contains(gerr.Message, "non-empty") {
-		t.Errorf("message %q", gerr.Message)
+	if !strings.Contains(gerr.Message(), "non-empty") {
+		t.Errorf("message %q", gerr.Message())
 	}
 	if got := gitOut(t, host, "rev-parse", "HEAD"); got != base {
 		t.Errorf("host HEAD moved: %s", got)
@@ -1264,7 +1264,7 @@ func TestParseAllPatchesBinaryCaps(t *testing.T) {
 	}
 	wantCode := func(err error, code string) bool {
 		var gerr *gitx.Error
-		return errors.As(err, &gerr) && gerr.Code == code
+		return errors.As(err, &gerr) && gerr.Code() == code
 	}
 
 	// Per-file result cap: over is rejected, at the cap passes.
@@ -1354,7 +1354,7 @@ func TestParseAllPatchesBinaryReverseCaps(t *testing.T) {
 	}
 	wantCode := func(err error, code string) bool {
 		var gerr *gitx.Error
-		return errors.As(err, &gerr) && gerr.Code == code
+		return errors.As(err, &gerr) && gerr.Code() == code
 	}
 
 	// Reverse literal over the per-file cap is refused; at the cap passes.

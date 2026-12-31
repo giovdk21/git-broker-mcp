@@ -351,11 +351,11 @@ func TestRewriteUnpushedIdentityDisabledByOperator(t *testing.T) {
 		Confirm:   true,
 	})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeAuthzDenied {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeAuthzDenied {
 		t.Fatalf("err = %v, want authz_denied", err)
 	}
-	if !strings.Contains(gerr.Message, "identity_tools.enabled") {
-		t.Errorf("message missing enable instructions: %s", gerr.Message)
+	if !strings.Contains(gerr.Message(), "identity_tools.enabled") {
+		t.Errorf("message missing enable instructions: %s", gerr.Message())
 	}
 	if got := gitOut(t, f.host, "rev-parse", "HEAD"); got != oldTip {
 		t.Errorf("HEAD = %s, want %s (untouched)", got, oldTip)

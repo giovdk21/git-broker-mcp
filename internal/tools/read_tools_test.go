@@ -151,8 +151,8 @@ func wantCode(t *testing.T, err error, code string) {
 	if !errors.As(err, &gerr) {
 		t.Fatalf("err = %v, want *gitx.Error with code %q", err, code)
 	}
-	if gerr.Code != code {
-		t.Errorf("code = %q, want %q (err: %v)", gerr.Code, code, err)
+	if gerr.Code() != code {
+		t.Errorf("code = %q, want %q (err: %v)", gerr.Code(), code, err)
 	}
 }
 

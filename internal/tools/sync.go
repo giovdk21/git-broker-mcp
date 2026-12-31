@@ -57,11 +57,7 @@ func syncBranchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[SyncBranchInput,
 		// branch has no upstream configured or it has not been fetched yet.
 		ures, err := d.git(ctx, repo, "rev-parse", "--abbrev-ref", in.Branch+"@{upstream}")
 		if err != nil {
-			return nil, out, &gitx.Error{
-				Code:    CodeInvalidArg,
-				Message: fmt.Sprintf("branch %q has no upstream tracking ref on the host; call fetch first (and ensure the branch tracks its origin branch)", in.Branch),
-				Stderr:  ures.Stderr,
-			}
+			return nil, out, gitx.NewError(CodeInvalidArg, fmt.Sprintf("branch %q has no upstream tracking ref on the host; call fetch first (and ensure the branch tracks its origin branch)", in.Branch), ures.Stderr, false)
 		}
 		upstream := trimLine(ures.Stdout)
 		upSHA, err := d.git(ctx, repo, "rev-parse", "--verify", upstream+"^{commit}")
@@ -81,7 +77,7 @@ func syncBranchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[SyncBranchInput,
 		}
 		fields := strings.Fields(cres.Stdout)
 		if len(fields) != 2 {
-			return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "could not parse rev-list output"}
+			return nil, out, toolErr(gitx.CodeGitError, "could not parse rev-list output")
 		}
 		out.Ahead, _ = strconv.Atoi(fields[0])
 		out.Behind, _ = strconv.Atoi(fields[1])
@@ -99,10 +95,7 @@ func syncBranchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[SyncBranchInput,
 			return nil, out, nil
 		}
 		if out.Ahead > 0 {
-			return nil, out, &gitx.Error{
-				Code:    CodeDiverged,
-				Message: fmt.Sprintf("branch %q has diverged from %s (%d ahead, %d behind); refusing to fast-forward — resolve the divergence on the host", in.Branch, upstream, out.Ahead, out.Behind),
-			}
+			return nil, out, toolErr(CodeDiverged, fmt.Sprintf("branch %q has diverged from %s (%d ahead, %d behind); refusing to fast-forward — resolve the divergence on the host", in.Branch, upstream, out.Ahead, out.Behind))
 		}
 
 		// Behind-only: the local tip is a strict ancestor of upstream, so a
@@ -110,10 +103,7 @@ func syncBranchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[SyncBranchInput,
 		// resolved shas before moving the ref (guards against a concurrent
 		// ref move between the count and the update).
 		if _, err := d.git(ctx, repo, "merge-base", "--is-ancestor", local, upstreamSHA); err != nil {
-			return nil, out, &gitx.Error{
-				Code:    CodeDiverged,
-				Message: fmt.Sprintf("branch %q is not an ancestor of %s; refusing to fast-forward", in.Branch, upstream),
-			}
+			return nil, out, toolErr(CodeDiverged, fmt.Sprintf("branch %q is not an ancestor of %s; refusing to fast-forward", in.Branch, upstream))
 		}
 
 		if d.currentBranch(ctx, repo) == in.Branch {

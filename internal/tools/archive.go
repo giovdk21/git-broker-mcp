@@ -69,7 +69,7 @@ func bootstrapImport(d *Deps, tokenID string) mcp.ToolHandlerFor[BootstrapImport
 			return nil, out, err
 		}
 		if d.DataPlane == nil {
-			return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "data plane is not configured on this broker"}
+			return nil, out, toolErr(gitx.CodeGitError, "data plane is not configured on this broker")
 		}
 
 		if in.RequestState != "" {
@@ -77,11 +77,11 @@ func bootstrapImport(d *Deps, tokenID string) mcp.ToolHandlerFor[BootstrapImport
 			// then apply. The stored pending request is authoritative.
 			pend, artifactPath, err := d.DataPlane.CompleteUploadArtifact(tokenID, repo.ID, in.RequestState)
 			if err != nil {
-				return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: err.Error()}
+				return nil, out, toolErr(CodeInvalidArg, err.Error())
 			}
 			defer os.Remove(artifactPath)
 			if len(pend.Commits) != 1 {
-				return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "pending request is not a single-archive import"}
+				return nil, out, toolErr(CodeInvalidArg, "pending request is not a single-archive import")
 			}
 			message := pend.Commits[0].Message
 
@@ -90,7 +90,7 @@ func bootstrapImport(d *Deps, tokenID string) mcp.ToolHandlerFor[BootstrapImport
 			// after a crash). Fully validated before any host mutation.
 			destDir, err := os.MkdirTemp(d.DataPlane.Dir(), "dl-extract-")
 			if err != nil {
-				return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "create extract dir: " + err.Error()}
+				return nil, out, toolErr(gitx.CodeGitError, "create extract dir: "+err.Error())
 			}
 			defer os.RemoveAll(destDir)
 			files, err := extractArchive(artifactPath, destDir, d.Archive.FileMaxBytes(), d.Archive.TotalMaxBytes(), d.Archive.EntryCap())
@@ -106,26 +106,26 @@ func bootstrapImport(d *Deps, tokenID string) mcp.ToolHandlerFor[BootstrapImport
 			return nil, out, err
 		}
 		if strings.TrimSpace(in.Message) == "" {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "message must not be empty"}
+			return nil, out, toolErr(CodeInvalidArg, "message must not be empty")
 		}
 		if len(in.Message) > maxCommitMessageBytes {
-			return nil, out, &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("message exceeds the %d byte limit", maxCommitMessageBytes)}
+			return nil, out, toolErr(CodeTooLarge, fmt.Sprintf("message exceeds the %d byte limit", maxCommitMessageBytes))
 		}
 		if len(in.Archive.Name) > maxPatchNameBytes {
-			return nil, out, &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("archive name exceeds the %d byte limit", maxPatchNameBytes)}
+			return nil, out, toolErr(CodeTooLarge, fmt.Sprintf("archive name exceeds the %d byte limit", maxPatchNameBytes))
 		}
 		if in.Archive.Size <= 0 {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "archive size must be positive"}
+			return nil, out, toolErr(CodeInvalidArg, "archive size must be positive")
 		}
 		if cap := d.Archive.UploadMaxBytes(); in.Archive.Size > cap {
-			return nil, out, &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("declared archive size %d exceeds the %d byte compressed cap (archive.upload_max_mb)", in.Archive.Size, cap)}
+			return nil, out, toolErr(CodeTooLarge, fmt.Sprintf("declared archive size %d exceeds the %d byte compressed cap (archive.upload_max_mb)", in.Archive.Size, cap))
 		}
 		if !sha256HexPattern.MatchString(in.Archive.SHA256) {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "archive sha256 must be 64 hex characters"}
+			return nil, out, toolErr(CodeInvalidArg, "archive sha256 must be 64 hex characters")
 		}
 		state, instr, err := d.DataPlane.BeginArchiveUpload(tokenID, repo.ID, "bootstrap_import", in.Branch, in.Message, in.AllowNonempty, in.Archive)
 		if err != nil {
-			return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "begin upload: " + err.Error()}
+			return nil, out, toolErr(gitx.CodeGitError, "begin upload: "+err.Error())
 		}
 		out.Status = "upload_required"
 		out.RequestState = state
@@ -178,10 +178,7 @@ func (d *Deps) runArchiveBootstrap(ctx context.Context, repo repos.Repo, tokenID
 	}
 	hadCommits := strings.TrimSpace(countRes.Stdout) != "0"
 	if hadCommits && !allowNonempty {
-		return out, &gitx.Error{
-			Code:    CodeInvalidArg,
-			Message: "refusing to bootstrap into a non-empty repository; pass allow_nonempty=true to override (existing refs are snapshotted to backup refs first and the override is audited)",
-		}
+		return out, toolErr(CodeInvalidArg, "refusing to bootstrap into a non-empty repository; pass allow_nonempty=true to override (existing refs are snapshotted to backup refs first and the override is audited)")
 	}
 
 	// Refuse imports whose paths collide with pre-existing ignored files,
@@ -376,10 +373,7 @@ func (d *Deps) checkImportCollisions(ctx context.Context, repo repos.Repo, files
 		list = append(list, rep)
 	}
 	sort.Strings(list)
-	return &gitx.Error{
-		Code:    CodeHostDirty,
-		Message: fmt.Sprintf("import would overwrite %d ignored file(s) (e.g. %q); move or remove them first", len(list), list[0]),
-	}
+	return toolErr(CodeHostDirty, fmt.Sprintf("import would overwrite %d ignored file(s) (e.g. %q); move or remove them first", len(list), list[0]))
 }
 
 // pathAncestors returns the proper ancestor directories of a slash-separated
@@ -461,7 +455,7 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64, maxEnt
 	defer f.Close()
 	gz, err := gzip.NewReader(f)
 	if err != nil {
-		return fail(&gitx.Error{Code: CodeInvalidArg, Message: "archive is not gzip-compressed (want tar.gz)"})
+		return fail(toolErr(CodeInvalidArg, "archive is not gzip-compressed (want tar.gz)"))
 	}
 	defer gz.Close()
 	// The stream cap bounds all decompressed bytes — headers, content,
@@ -481,13 +475,13 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64, maxEnt
 		}
 		if err != nil {
 			if errors.Is(err, errArchiveStreamCap) {
-				return fail(&gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("archive decompresses past the %d byte stream cap (derived from archive.total_max_mb and archive.max_entries)", streamCap)})
+				return fail(toolErr(CodeTooLarge, fmt.Sprintf("archive decompresses past the %d byte stream cap (derived from archive.total_max_mb and archive.max_entries)", streamCap)))
 			}
-			return fail(&gitx.Error{Code: CodeInvalidArg, Message: "corrupt tar archive: " + err.Error()})
+			return fail(toolErr(CodeInvalidArg, "corrupt tar archive: "+err.Error()))
 		}
 		entries++
 		if entries > maxEntries {
-			return fail(&gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("archive has more than %d entries (archive.max_entries)", maxEntries)})
+			return fail(toolErr(CodeTooLarge, fmt.Sprintf("archive has more than %d entries (archive.max_entries)", maxEntries)))
 		}
 		// Archive metadata entries carry no file content: git archive
 		// emits a pax_global_header ('g') recording the commit sha, and
@@ -520,14 +514,14 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64, maxEnt
 		// Caps are checked from the header — in tar, hdr.Size IS the
 		// expanded size, so this rejects bombs before writing a byte.
 		if hdr.Size < 0 {
-			return fail(&gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("entry %q has a negative size", name)})
+			return fail(toolErr(CodeInvalidArg, fmt.Sprintf("entry %q has a negative size", name)))
 		}
 		if hdr.Size > fileCap {
-			return fail(&gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("entry %q expands to %d bytes, over the %d byte per-file cap (archive.file_max_mb)", name, hdr.Size, fileCap)})
+			return fail(toolErr(CodeTooLarge, fmt.Sprintf("entry %q expands to %d bytes, over the %d byte per-file cap (archive.file_max_mb)", name, hdr.Size, fileCap)))
 		}
 		total += hdr.Size
 		if total > totalCap {
-			return fail(&gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("archive expands past the %d byte total cap (archive.total_max_mb) at entry %q", totalCap, name)})
+			return fail(toolErr(CodeTooLarge, fmt.Sprintf("archive expands past the %d byte total cap (archive.total_max_mb) at entry %q", totalCap, name)))
 		}
 
 		full := filepath.Join(destDir, filepath.FromSlash(name))
@@ -557,10 +551,10 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64, maxEnt
 				return fail(fmt.Errorf("extract %q: %v %v", name, copyErr, closeErr))
 			}
 			if n > fileCap {
-				return fail(&gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("entry %q exceeds the %d byte per-file cap", name, fileCap)})
+				return fail(toolErr(CodeTooLarge, fmt.Sprintf("entry %q exceeds the %d byte per-file cap", name, fileCap)))
 			}
 			if n != hdr.Size {
-				return fail(&gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("entry %q is truncated (declared %d bytes, read %d)", name, hdr.Size, n)})
+				return fail(toolErr(CodeInvalidArg, fmt.Sprintf("entry %q is truncated (declared %d bytes, read %d)", name, hdr.Size, n)))
 			}
 			if mode == modeExec && runtime.GOOS != "windows" {
 				if err := os.Chmod(full, 0o755); err != nil {
@@ -569,7 +563,7 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64, maxEnt
 			}
 		case tar.TypeSymlink:
 			if err := validateSymlinkTarget(name, hdr.Linkname); err != nil {
-				return fail(&gitx.Error{Code: CodeInvalidArg, Message: err.Error()})
+				return fail(toolErr(CodeInvalidArg, err.Error()))
 			}
 			// Collected for the post-extraction re-validation below: the
 			// lexical check validates each target in isolation and cannot
@@ -591,7 +585,7 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64, maxEnt
 				}
 			}
 		default:
-			return fail(&gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("entry %q has unsupported tar type %c (only regular files, directories and symlinks are accepted; hardlinks, devices and fifos are not)", name, hdr.Typeflag)})
+			return fail(toolErr(CodeInvalidArg, fmt.Sprintf("entry %q has unsupported tar type %c (only regular files, directories and symlinks are accepted; hardlinks, devices and fifos are not)", name, hdr.Typeflag)))
 		}
 		files = append(files, name)
 	}
@@ -603,7 +597,7 @@ func extractArchive(archivePath, destDir string, fileCap, totalCap int64, maxEnt
 		return fail(err)
 	}
 	if len(files) == 0 {
-		return fail(&gitx.Error{Code: CodeInvalidArg, Message: "archive contains no files"})
+		return fail(toolErr(CodeInvalidArg, "archive contains no files"))
 	}
 	return files, nil
 }
@@ -639,7 +633,7 @@ func checkExtractParents(destDir, name string) error {
 			return fmt.Errorf("check parent of entry %q: %w", name, err)
 		}
 		if fi.Mode()&os.ModeSymlink != 0 {
-			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("entry %q lies beneath symlink %q created by an earlier archive entry", name, cur)}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("entry %q lies beneath symlink %q created by an earlier archive entry", name, cur))
 		}
 	}
 	return nil
@@ -667,10 +661,10 @@ func checkExtractSymlinkTargets(destDir string, symlinks []extractSymlink) error
 		start := filepath.Join(root, filepath.FromSlash(path.Dir(sl.name)))
 		pos, err := walkSymlinkTarget(root, start, sl.target, 0)
 		if err != nil {
-			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("symlink %q target %q does not stay inside the tree: %v", sl.name, sl.target, err)}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("symlink %q target %q does not stay inside the tree: %v", sl.name, sl.target, err))
 		}
 		if !withinRoot(root, pos) {
-			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("symlink %q target %q resolves outside the tree", sl.name, sl.target)}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("symlink %q target %q resolves outside the tree", sl.name, sl.target))
 		}
 	}
 	return nil

@@ -40,7 +40,7 @@ const (
 func ghOwnerName(slug string) (owner, name string, err error) {
 	owner, name, ok := strings.Cut(slug, "/")
 	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
-		return "", "", &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("repo slug %q is not an owner/repo GitHub slug", slug)}
+		return "", "", toolErr(forge.CodeError, fmt.Sprintf("repo slug %q is not an owner/repo GitHub slug", slug))
 	}
 	return owner, name, nil
 }
@@ -93,7 +93,7 @@ func ciStatusTool(d *Deps, tokenID string) mcp.ToolHandlerFor[CIStatusInput, CIS
 		defer d.lock(repo.ID)()
 
 		if (in.Ref == "") == (in.Number == 0) {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "exactly one of ref or number must be set"}
+			return nil, out, toolErr(CodeInvalidArg, "exactly one of ref or number must be set")
 		}
 		if in.Number != 0 {
 			if err := validatePRNumber(in.Number); err != nil {
@@ -123,7 +123,7 @@ func ciStatusTool(d *Deps, tokenID string) mcp.ToolHandlerFor[CIStatusInput, CIS
 					HeadRefOid string `json:"headRefOid"`
 				}
 				if err := json.Unmarshal([]byte(res.Stdout), &v); err != nil || v.HeadRefOid == "" {
-					return nil, out, &gitx.Error{Code: forge.CodeError, Message: "could not parse the PR head sha from gh output"}
+					return nil, out, toolErr(forge.CodeError, "could not parse the PR head sha from gh output")
 				}
 				sha = v.HeadRefOid
 			case forge.CLIGLab:
@@ -135,7 +135,7 @@ func ciStatusTool(d *Deps, tokenID string) mcp.ToolHandlerFor[CIStatusInput, CIS
 					SHA string `json:"sha"`
 				}
 				if err := json.Unmarshal([]byte(res.Stdout), &v); err != nil || v.SHA == "" {
-					return nil, out, &gitx.Error{Code: forge.CodeError, Message: "could not parse the MR head sha from glab output"}
+					return nil, out, toolErr(forge.CodeError, "could not parse the MR head sha from glab output")
 				}
 				sha = v.SHA
 			}
@@ -145,7 +145,7 @@ func ciStatusTool(d *Deps, tokenID string) mcp.ToolHandlerFor[CIStatusInput, CIS
 			}
 			res, err := d.git(ctx, repo, "rev-parse", "--verify", in.Ref+"^{commit}")
 			if err != nil {
-				return nil, out, &gitx.Error{Code: CodeNotFound, Message: fmt.Sprintf("ref %q does not resolve to a commit on the host", in.Ref), Stderr: res.Stderr}
+				return nil, out, gitx.NewError(CodeNotFound, fmt.Sprintf("ref %q does not resolve to a commit on the host", in.Ref), res.Stderr, false)
 			}
 			sha = trimLine(res.Stdout)
 		}
@@ -196,7 +196,7 @@ func (d *Deps) ghCommitChecks(ctx context.Context, repo repos.Repo, sha string) 
 		} `json:"check_runs"`
 	}
 	if err := json.Unmarshal([]byte(res.Stdout), &cr); err != nil {
-		return nil, &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse gh check-runs output: %v", err)}
+		return nil, toolErr(forge.CodeError, fmt.Sprintf("could not parse gh check-runs output: %v", err))
 	}
 	for _, r := range cr.CheckRuns {
 		checks = append(checks, CICheck{
@@ -221,7 +221,7 @@ func (d *Deps) ghCommitChecks(ctx context.Context, repo repos.Repo, sha string) 
 		} `json:"statuses"`
 	}
 	if err := json.Unmarshal([]byte(res.Stdout), &st); err != nil {
-		return nil, &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse gh commit status output: %v", err)}
+		return nil, toolErr(forge.CodeError, fmt.Sprintf("could not parse gh commit status output: %v", err))
 	}
 	for _, s := range st.Statuses {
 		checks = append(checks, CICheck{
@@ -253,7 +253,7 @@ func (d *Deps) glabCommitChecks(ctx context.Context, repo repos.Repo, sha string
 		Description string `json:"description"`
 	}
 	if err := json.Unmarshal([]byte(res.Stdout), &statuses); err != nil {
-		return nil, "", &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse glab commit statuses output: %v", err)}
+		return nil, "", toolErr(forge.CodeError, fmt.Sprintf("could not parse glab commit statuses output: %v", err))
 	}
 	for _, s := range statuses {
 		checks = append(checks, CICheck{
@@ -273,7 +273,7 @@ func (d *Deps) glabCommitChecks(ctx context.Context, repo repos.Repo, sha string
 		ID int `json:"id"`
 	}
 	if err := json.Unmarshal([]byte(res.Stdout), &pipelines); err != nil {
-		return nil, "", &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse glab pipelines output: %v", err)}
+		return nil, "", toolErr(forge.CodeError, fmt.Sprintf("could not parse glab pipelines output: %v", err))
 	}
 	if len(pipelines) == 0 {
 		if len(checks) == 0 {
@@ -292,7 +292,7 @@ func (d *Deps) glabCommitChecks(ctx context.Context, repo repos.Repo, sha string
 		WebURL string `json:"web_url"`
 	}
 	if err := json.Unmarshal([]byte(res.Stdout), &jobs); err != nil {
-		return nil, "", &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse glab pipeline jobs output: %v", err)}
+		return nil, "", toolErr(forge.CodeError, fmt.Sprintf("could not parse glab pipeline jobs output: %v", err))
 	}
 	for _, j := range jobs {
 		checks = append(checks, CICheck{
@@ -435,7 +435,7 @@ func listPRsTool(d *Deps, tokenID string) mcp.ToolHandlerFor[ListPRsInput, ListP
 		switch state {
 		case "open", "closed", "merged", "all":
 		default:
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid state %q: must be open, closed, merged, or all", state)}
+			return nil, out, toolErr(CodeInvalidArg, fmt.Sprintf("invalid state %q: must be open, closed, merged, or all", state))
 		}
 		if in.Branch != "" {
 			if err := d.checkBranchName(ctx, repo, in.Branch); err != nil {
@@ -472,7 +472,7 @@ func listPRsTool(d *Deps, tokenID string) mcp.ToolHandlerFor[ListPRsInput, ListP
 				UpdatedAt string `json:"updatedAt"`
 			}
 			if err := json.Unmarshal([]byte(res.Stdout), &prs); err != nil {
-				return nil, out, &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse gh pr list output: %v", err)}
+				return nil, out, toolErr(forge.CodeError, fmt.Sprintf("could not parse gh pr list output: %v", err))
 			}
 			if len(prs) > maxPRListEntries {
 				prs = prs[:maxPRListEntries]
@@ -506,7 +506,7 @@ func listPRsTool(d *Deps, tokenID string) mcp.ToolHandlerFor[ListPRsInput, ListP
 				UpdatedAt    string `json:"updated_at"`
 			}
 			if err := json.Unmarshal([]byte(res.Stdout), &mrs); err != nil {
-				return nil, out, &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse glab merge_requests output: %v", err)}
+				return nil, out, toolErr(forge.CodeError, fmt.Sprintf("could not parse glab merge_requests output: %v", err))
 			}
 			if len(mrs) > maxPRListEntries {
 				mrs = mrs[:maxPRListEntries]
@@ -638,7 +638,7 @@ func prCommentsTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PRCommentsInput,
 				} `json:"reviews"`
 			}
 			if err := json.Unmarshal([]byte(res.Stdout), &v); err != nil {
-				return nil, out, &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse gh pr view output: %v", err)}
+				return nil, out, toolErr(forge.CodeError, fmt.Sprintf("could not parse gh pr view output: %v", err))
 			}
 			for _, c := range v.Comments {
 				acc.add(PRComment{Kind: "comment", Author: c.Author.Login, Body: c.Body, CreatedAt: c.CreatedAt, URL: c.URL})
@@ -694,10 +694,10 @@ func prCommentsTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PRCommentsInput,
 				} `json:"errors"`
 			}
 			if err := json.Unmarshal([]byte(res.Stdout), &g); err != nil {
-				return nil, out, &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse gh graphql output: %v", err)}
+				return nil, out, toolErr(forge.CodeError, fmt.Sprintf("could not parse gh graphql output: %v", err))
 			}
 			if len(g.Errors) > 0 {
-				return nil, out, &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("gh graphql error: %s", g.Errors[0].Message)}
+				return nil, out, toolErr(forge.CodeError, fmt.Sprintf("gh graphql error: %s", g.Errors[0].Message))
 			}
 			for _, t := range g.Data.Repository.PullRequest.ReviewThreads.Nodes {
 				resolved := t.IsResolved
@@ -734,7 +734,7 @@ func prCommentsTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PRCommentsInput,
 				} `json:"notes"`
 			}
 			if err := json.Unmarshal([]byte(res.Stdout), &discussions); err != nil {
-				return nil, out, &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse glab discussions output: %v", err)}
+				return nil, out, toolErr(forge.CodeError, fmt.Sprintf("could not parse glab discussions output: %v", err))
 			}
 			for _, disc := range discussions {
 				for _, note := range disc.Notes {
@@ -799,7 +799,7 @@ func addPRCommentTool(d *Deps, tokenID string) mcp.ToolHandlerFor[AddPRCommentIn
 			return nil, out, err
 		}
 		if in.Body == "" {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "body must not be empty"}
+			return nil, out, toolErr(CodeInvalidArg, "body must not be empty")
 		}
 		if err := validatePRBody(in.Body, "body"); err != nil {
 			return nil, out, err

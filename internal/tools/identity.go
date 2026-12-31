@@ -7,8 +7,6 @@ import (
 	"unicode"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 )
 
 // SetRepoIdentityInput is the input for the set_repo_identity tool.
@@ -45,7 +43,7 @@ func identityToolsGate(d *Deps, tool string) error {
 	if d.IdentityTools.Enabled {
 		return nil
 	}
-	return &gitx.Error{Code: CodeAuthzDenied, Message: fmt.Sprintf("%s is disabled by the operator: set identity_tools.enabled in the broker config (config editor, General section) and restart the broker, then retry", tool)}
+	return toolErr(CodeAuthzDenied, fmt.Sprintf("%s is disabled by the operator: set identity_tools.enabled in the broker config (config editor, General section) and restart the broker, then retry", tool))
 }
 
 // mutation itself, and the change is audit-logged with name and email.
@@ -56,7 +54,7 @@ func setRepoIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[SetRepoIden
 			return nil, out, err
 		}
 		if !in.Confirm {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "confirm must be true: the agent must ask the user for the name and email before setting the repo identity"}
+			return nil, out, toolErr(CodeInvalidArg, "confirm must be true: the agent must ask the user for the name and email before setting the repo identity")
 		}
 		if err := validateIdentityName(in.Name); err != nil {
 			return nil, out, err
@@ -96,19 +94,19 @@ func setRepoIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[SetRepoIden
 // .git/config.
 func validateIdentityName(name string) error {
 	if strings.TrimSpace(name) == "" {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "name must not be empty"}
+		return toolErr(CodeInvalidArg, "name must not be empty")
 	}
 	if len(name) > 200 {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "name is too long (max 200 characters)"}
+		return toolErr(CodeInvalidArg, "name is too long (max 200 characters)")
 	}
 	if hasControl(name) {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "name must not contain control characters (no newlines)"}
+		return toolErr(CodeInvalidArg, "name must not contain control characters (no newlines)")
 	}
 	if strings.HasPrefix(name, "-") {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid name %q: must not start with '-'", name)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("invalid name %q: must not start with '-'", name))
 	}
 	if strings.ContainsAny(name, "<>") {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid name %q: must not contain '<' or '>'", name)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("invalid name %q: must not contain '<' or '>'", name))
 	}
 	return nil
 }
@@ -118,21 +116,21 @@ func validateIdentityName(name string) error {
 // could inject extra config.
 func validateIdentityEmail(email string) error {
 	if !strings.Contains(email, "@") {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("email %q must contain @", email)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("email %q must contain @", email))
 	}
 	if len(email) > 254 {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "email is too long (max 254 characters)"}
+		return toolErr(CodeInvalidArg, "email is too long (max 254 characters)")
 	}
 	for _, r := range email {
 		if unicode.IsSpace(r) || unicode.IsControl(r) {
-			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("email %q must not contain whitespace or control characters", email)}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("email %q must not contain whitespace or control characters", email))
 		}
 	}
 	if strings.HasPrefix(email, "-") {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid email %q: must not start with '-'", email)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("invalid email %q: must not start with '-'", email))
 	}
 	if strings.ContainsAny(email, "<>") {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid email %q: must not contain '<' or '>'", email)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("invalid email %q: must not contain '<' or '>'", email))
 	}
 	return nil
 }

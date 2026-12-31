@@ -34,11 +34,11 @@ func mustReject(t *testing.T, patch string, wantSubstr string) {
 	if !errors.As(err, &gerr) {
 		t.Fatalf("error is not a *gitx.Error: %T %v", err, err)
 	}
-	if gerr.Code != CodeInvalidArg {
-		t.Errorf("code = %q, want %q", gerr.Code, CodeInvalidArg)
+	if gerr.Code() != CodeInvalidArg {
+		t.Errorf("code = %q, want %q", gerr.Code(), CodeInvalidArg)
 	}
-	if !strings.Contains(gerr.Message, wantSubstr) {
-		t.Errorf("message %q does not contain %q", gerr.Message, wantSubstr)
+	if !strings.Contains(gerr.Message(), wantSubstr) {
+		t.Errorf("message %q does not contain %q", gerr.Message(), wantSubstr)
 	}
 }
 

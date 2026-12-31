@@ -174,16 +174,13 @@ func (e *Executor) resolve(cli CLI) (string, error) {
 	case CLIGLab:
 		configured, configKey = e.glabPath, "forge.glab_binary"
 	default:
-		return "", &gitx.Error{Code: CodeError, Message: fmt.Sprintf("unknown forge CLI %q", cli)}
+		return "", gitx.NewError(CodeError, fmt.Sprintf("unknown forge CLI %q", cli), "", false)
 	}
 	path, err := gitx.ResolveBinary(configured, string(cli))
 	if err != nil {
 		var gerr *gitx.Error
-		if errors.As(err, &gerr) && gerr.Code == gitx.CodeBinaryNotFound {
-			err = &gitx.Error{
-				Code:    gitx.CodeBinaryNotFound,
-				Message: fmt.Sprintf("%s binary not found; install it on the host PATH or set %s in the config to an absolute path", cli, configKey),
-			}
+		if errors.As(err, &gerr) && gerr.Code() == gitx.CodeBinaryNotFound {
+			err = gitx.NewError(gitx.CodeBinaryNotFound, fmt.Sprintf("%s binary not found; install it on the host PATH or set %s in the config to an absolute path", cli, configKey), "", false)
 		}
 	}
 	e.paths[cli] = cliResolution{path: path, err: err}
@@ -219,17 +216,14 @@ func (e *Executor) configDir(cli CLI) (string, error) {
 	case CLIGLab:
 		override, sub, configKey = e.glabConfigDir, "glab-cli", "forge.glab_config_dir"
 	default:
-		return "", &gitx.Error{Code: CodeError, Message: fmt.Sprintf("unknown forge CLI %q", cli)}
+		return "", gitx.NewError(CodeError, fmt.Sprintf("unknown forge CLI %q", cli), "", false)
 	}
 	if override != "" {
 		return override, nil
 	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
-		return "", &gitx.Error{
-			Code:    CodeError,
-			Message: fmt.Sprintf("cannot determine the user config dir for %s auth: %v (set %s to a provisioned config dir)", cli, err, configKey),
-		}
+		return "", gitx.NewError(CodeError, fmt.Sprintf("cannot determine the user config dir for %s auth: %v (set %s to a provisioned config dir)", cli, err, configKey), "", false)
 	}
 	return filepath.Join(dir, sub), nil
 }
@@ -320,11 +314,11 @@ func classifyFailure(cli CLI, args []string, res gitx.Result, runErr error) erro
 	code := CodeError
 	msg := ""
 	if errors.As(runErr, &gerr) {
-		switch gerr.Code {
+		switch gerr.Code() {
 		case gitx.CodeTimeout, gitx.CodeCancelled, gitx.CodeBinaryNotFound:
 			return runErr // infrastructure errors propagate unchanged
 		}
-		msg = gerr.Message
+		msg = gerr.Message()
 	}
 	haystack := strings.ToLower(res.Stdout + "\n" + res.Stderr + "\n" + msg)
 	switch {
@@ -335,26 +329,18 @@ func classifyFailure(cli CLI, args []string, res gitx.Result, runErr error) erro
 	}
 	switch code {
 	case CodeDenied:
-		return &gitx.Error{
-			Code:    CodeDenied,
-			Message: fmt.Sprintf("the forge refused `%s`: the host %s credential lacks the required scope or permission on the forge side (the broker ACL check passed). Ask the operator to widen the credential's scopes/permissions on %s", commandDescriptor(cli, args), cli, cli),
-			Stderr:  res.Stderr,
-		}
+		return gitx.NewError(CodeDenied, fmt.Sprintf("the forge refused `%s`: the host %s credential lacks the required scope or permission on the forge side (the broker ACL check passed). Ask the operator to widen the credential's scopes/permissions on %s", commandDescriptor(cli, args), cli, cli), res.Stderr, false)
 	case CodeAuth:
-		return &gitx.Error{
-			Code:    CodeAuth,
-			Message: fmt.Sprintf("the host %s credential was rejected by the forge (expired or revoked?): re-run `%s auth login` on the broker host", cli, cli),
-			Stderr:  res.Stderr,
-		}
+		return gitx.NewError(CodeAuth, fmt.Sprintf("the host %s credential was rejected by the forge (expired or revoked?): re-run `%s auth login` on the broker host", cli, cli), res.Stderr, false)
 	default:
 		// Plain CLI failure: re-code git_error (the executor's generic
 		// non-zero-exit code) as forge_error so clients can distinguish
 		// forge failures from git failures.
 		var gerr2 *gitx.Error
-		if errors.As(runErr, &gerr2) && gerr2.Code == gitx.CodeGitError {
-			cpy := *gerr2
-			cpy.Code = CodeError
-			return &cpy
+		if errors.As(runErr, &gerr2) && gerr2.Code() == gitx.CodeGitError {
+			// Re-code through the constructor — the only construction
+			// path — preserving the redacted message/stderr (G8).
+			return gitx.NewError(CodeError, gerr2.Message(), gerr2.Stderr(), gerr2.Retryable())
 		}
 		return runErr
 	}
@@ -376,12 +362,9 @@ func (e *Executor) runRaw(ctx context.Context, repo repos.Repo, cli CLI, args ..
 	res, err := e.gitx.RunExternal(ctx, repo.Path, e.timeout, path, env, args...)
 	res.Stderr = gitx.RedactURLs(res.Stderr)
 	if err != nil {
-		var gerr *gitx.Error
-		if errors.As(err, &gerr) {
-			cpy := *gerr
-			cpy.Stderr = gitx.RedactURLs(gerr.Stderr)
-			err = &cpy
-		}
+		// No copy-and-redaction here: the executor redacts stderr at
+		// capture and at construction (gitx.NewError); classifyFailure
+		// reads it server-side only.
 		return res, classifyFailure(cli, args, res, err)
 	}
 	return res, nil
@@ -407,13 +390,10 @@ func (e *Executor) preflight(ctx context.Context, repo repos.Repo, cli CLI) erro
 	}
 	if _, err := e.runRaw(ctx, repo, cli, args...); err != nil {
 		var gerr *gitx.Error
-		if errors.As(err, &gerr) && (gerr.Code == gitx.CodeTimeout || gerr.Code == gitx.CodeCancelled || gerr.Code == gitx.CodeBinaryNotFound) {
+		if errors.As(err, &gerr) && (gerr.Code() == gitx.CodeTimeout || gerr.Code() == gitx.CodeCancelled || gerr.Code() == gitx.CodeBinaryNotFound) {
 			return err // infrastructure problems are not auth problems
 		}
-		return &gitx.Error{
-			Code:    CodeAuth,
-			Message: fmt.Sprintf("host %s CLI is not authenticated for %s: run `%s auth login` on the broker host (or point forge.%s_config_dir at a provisioned config dir), then retry", cli, repo.Host, cli, cli),
-		}
+		return gitx.NewError(CodeAuth, fmt.Sprintf("host %s CLI is not authenticated for %s: run `%s auth login` on the broker host (or point forge.%s_config_dir at a provisioned config dir), then retry", cli, repo.Host, cli, cli), "", false)
 	}
 	e.mu.Lock()
 	e.authed[key] = true
@@ -446,7 +426,7 @@ func (e *Executor) Run(ctx context.Context, repo repos.Repo, cli CLI, args ...st
 	if repo.Slug == "" {
 		// Refuse before the auth preflight: a repo without a parseable
 		// origin has no forge coordinates to spend credentials against.
-		return gitx.Result{}, &gitx.Error{Code: CodeError, Message: "repo has no origin slug; forge commands need a parseable origin"}
+		return gitx.Result{}, gitx.NewError(CodeError, "repo has no origin slug; forge commands need a parseable origin", "", false)
 	}
 	if err := e.preflight(ctx, repo, cli); err != nil {
 		return gitx.Result{}, err
@@ -490,7 +470,7 @@ func (e *Executor) RunAPI(ctx context.Context, repo repos.Repo, cli CLI, method,
 		args = append(args, endpoint)
 		args = append(args, extraArgs...)
 	default:
-		return gitx.Result{}, &gitx.Error{Code: CodeError, Message: fmt.Sprintf("unknown forge CLI %q", cli)}
+		return gitx.Result{}, gitx.NewError(CodeError, fmt.Sprintf("unknown forge CLI %q", cli), "", false)
 	}
 	return e.runRaw(ctx, repo, cli, args...)
 }

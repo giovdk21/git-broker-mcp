@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 )
 
 // LogInput is the input for the log tool.
@@ -61,7 +59,7 @@ func logTool(d *Deps, tokenID string) mcp.ToolHandlerFor[LogInput, LogOutput] {
 			limit = maxLogLimit
 		}
 		if in.Offset < 0 {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "offset must be >= 0"}
+			return nil, out, toolErr(CodeInvalidArg, "offset must be >= 0")
 		}
 		defer d.lock(repo.ID)()
 

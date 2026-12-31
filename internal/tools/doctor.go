@@ -342,13 +342,13 @@ func classifyOriginError(err error) string {
 	if !errors.As(err, &gerr) {
 		return classGeneric
 	}
-	switch gerr.Code {
+	switch gerr.Code() {
 	case gitx.CodeTimeout, gitx.CodeCancelled:
 		return classTimeout
 	case gitx.CodeBinaryNotFound:
 		return classGeneric
 	}
-	s := strings.ToLower(gerr.Stderr + " " + gerr.Message)
+	s := strings.ToLower(gerr.Stderr() + " " + gerr.Message())
 	switch {
 	case doctorContainsAny(s, "permission denied", "publickey", "authentication failed", "could not read username", "invalid credentials", "access denied", "unauthorized", "bad credentials", "401", "403"):
 		return classAuth

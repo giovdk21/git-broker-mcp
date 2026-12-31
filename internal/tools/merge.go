@@ -11,7 +11,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/giovdk21/git-broker-mcp/internal/forge"
-	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 )
 
@@ -32,37 +31,34 @@ const (
 func (d *Deps) forgeCLI(repo repos.Repo) (forge.CLI, error) {
 	cli, ok := forge.CLIFor(repo.Forge)
 	if !ok {
-		return "", &gitx.Error{
-			Code:    forge.CodeUnsupported,
-			Message: fmt.Sprintf("repo %q has forge %q (no GitHub/GitLab origin); forge tools are not supported for git-only repos", repo.ID, repo.Forge),
-		}
+		return "", toolErr(forge.CodeUnsupported, fmt.Sprintf("repo %q has forge %q (no GitHub/GitLab origin); forge tools are not supported for git-only repos", repo.ID, repo.Forge))
 	}
 	if d.Forge == nil {
-		return "", &gitx.Error{Code: forge.CodeError, Message: "forge executor is not configured on this broker"}
+		return "", toolErr(forge.CodeError, "forge executor is not configured on this broker")
 	}
 	return cli, nil
 }
 
 func validatePRNumber(n int) error {
 	if n <= 0 || n > maxPRNumber {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("number must be a positive integer, got %d", n)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("number must be a positive integer, got %d", n))
 	}
 	return nil
 }
 
 func validatePRTitle(title string) error {
 	if title == "" {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "title must not be empty"}
+		return toolErr(CodeInvalidArg, "title must not be empty")
 	}
 	if len(title) > maxPRTitleBytes {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("title is too long (max %d bytes)", maxPRTitleBytes)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("title is too long (max %d bytes)", maxPRTitleBytes))
 	}
 	return nil
 }
 
 func validatePRBody(body string, what string) error {
 	if len(body) > maxPRBodyBytes {
-		return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("%s is too long (max %d bytes)", what, maxPRBodyBytes)}
+		return toolErr(CodeInvalidArg, fmt.Sprintf("%s is too long (max %d bytes)", what, maxPRBodyBytes))
 	}
 	return nil
 }
@@ -72,7 +68,7 @@ func validatePRState(state string) error {
 	case "", "open", "closed":
 		return nil
 	}
-	return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid state %q: must be \"open\" or \"closed\"", state)}
+	return toolErr(CodeInvalidArg, fmt.Sprintf("invalid state %q: must be \"open\" or \"closed\"", state))
 }
 
 // clipStdout caps CLI output embedded in error messages.
@@ -142,10 +138,7 @@ func createForge(d *Deps, want repos.Forge, toolName, otherName string) mcp.Tool
 			return nil, out, err
 		}
 		if repo.Forge != want {
-			return nil, out, &gitx.Error{
-				Code:    CodeInvalidArg,
-				Message: fmt.Sprintf("repo %q is a %s repo; use %s instead of %s", repo.ID, repo.Forge, otherName, toolName),
-			}
+			return nil, out, toolErr(CodeInvalidArg, fmt.Sprintf("repo %q is a %s repo; use %s instead of %s", repo.ID, repo.Forge, otherName, toolName))
 		}
 		for _, b := range []string{in.SourceBranch, in.TargetBranch} {
 			if err := d.checkBranchName(ctx, repo, b); err != nil {
@@ -212,7 +205,7 @@ func parseCreateOutput(cli forge.CLI, stdout string) (num int, url string, err e
 			return n, m[0], nil
 		}
 	}
-	return 0, "", &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse the PR/MR number from %s output %q", cli, clipStdout(s))}
+	return 0, "", toolErr(forge.CodeError, fmt.Sprintf("could not parse the PR/MR number from %s output %q", cli, clipStdout(s)))
 }
 
 // ---- update_pr ----
@@ -251,7 +244,7 @@ func updatePRTool(d *Deps, tokenID string) mcp.ToolHandlerFor[UpdatePRInput, Upd
 			return nil, out, err
 		}
 		if in.Title == "" && in.Body == "" && in.State == "" {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "nothing to update: set at least one of title, body, state"}
+			return nil, out, toolErr(CodeInvalidArg, "nothing to update: set at least one of title, body, state")
 		}
 		if in.Title != "" {
 			if err := validatePRTitle(in.Title); err != nil {
@@ -391,7 +384,7 @@ func prStatusTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PRStatusInput, PRS
 			}
 			var v ghPRView
 			if err := json.Unmarshal([]byte(res.Stdout), &v); err != nil {
-				return nil, out, &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse gh pr view output: %v", err)}
+				return nil, out, toolErr(forge.CodeError, fmt.Sprintf("could not parse gh pr view output: %v", err))
 			}
 			out = PRStatusOutput{
 				Number:         v.Number,
@@ -415,7 +408,7 @@ func prStatusTool(d *Deps, tokenID string) mcp.ToolHandlerFor[PRStatusInput, PRS
 			}
 			var v glabMRView
 			if err := json.Unmarshal([]byte(res.Stdout), &v); err != nil {
-				return nil, out, &gitx.Error{Code: forge.CodeError, Message: fmt.Sprintf("could not parse glab mr view output: %v", err)}
+				return nil, out, toolErr(forge.CodeError, fmt.Sprintf("could not parse glab mr view output: %v", err))
 			}
 			mergeable := v.DetailedMergeStatus
 			if mergeable == "" {
@@ -632,7 +625,7 @@ func mergePRTool(d *Deps, tokenID string) mcp.ToolHandlerFor[MergePRInput, Merge
 		switch method {
 		case "merge", "squash", "rebase":
 		default:
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("invalid method %q: must be merge, squash, or rebase", method)}
+			return nil, out, toolErr(CodeInvalidArg, fmt.Sprintf("invalid method %q: must be merge, squash, or rebase", method))
 		}
 		deleteBranch := d.DefaultMergeDeleteBranch
 		if in.DeleteBranch != nil {

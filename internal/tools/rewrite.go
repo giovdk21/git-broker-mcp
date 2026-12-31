@@ -81,7 +81,7 @@ func rewriteUnpushedIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[Rew
 		targetName, errName := d.localConfig(ctx, repo, "user.name")
 		targetEmail, errEmail := d.localConfig(ctx, repo, "user.email")
 		if errName != nil || errEmail != nil || targetName == "" || targetEmail == "" {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "repo has no repo-local identity: call set_repo_identity first (with the user's confirmed name and email)"}
+			return nil, out, toolErr(CodeInvalidArg, "repo has no repo-local identity: call set_repo_identity first (with the user's confirmed name and email)")
 		}
 		out.TargetName = targetName
 		out.TargetEmail = targetEmail
@@ -89,17 +89,17 @@ func rewriteUnpushedIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[Rew
 		// Current branch only; detached HEAD is refused.
 		branchRes, err := d.git(ctx, repo, "symbolic-ref", "--quiet", "--short", "HEAD")
 		if err != nil {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "HEAD is detached: check out a branch before rewriting its unpushed commits"}
+			return nil, out, toolErr(CodeInvalidArg, "HEAD is detached: check out a branch before rewriting its unpushed commits")
 		}
 		branch := strings.TrimSpace(branchRes.Stdout)
 		if isBackupRefName(branch) {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "HEAD is on a broker-internal snapshot branch; check out a regular branch before rewriting unpushed commits"}
+			return nil, out, toolErr(CodeInvalidArg, "HEAD is on a broker-internal snapshot branch; check out a regular branch before rewriting unpushed commits")
 		}
 		out.Branch = branch
 
 		oldTipRes, err := d.git(ctx, repo, "rev-parse", "--verify", "HEAD")
 		if err != nil {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "no commits to rewrite (empty repo)"}
+			return nil, out, toolErr(CodeInvalidArg, "no commits to rewrite (empty repo)")
 		}
 		oldTip := strings.TrimSpace(oldTipRes.Stdout)
 		out.OldTip = oldTip
@@ -113,7 +113,7 @@ func rewriteUnpushedIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[Rew
 			return nil, out, err
 		}
 		if logRes.Truncated {
-			return nil, out, &gitx.Error{Code: CodeTooLarge, Message: "unpushed commit list exceeded the capture cap"}
+			return nil, out, toolErr(CodeTooLarge, "unpushed commit list exceeded the capture cap")
 		}
 		var plan []RewriteCommit
 		for _, line := range strings.Split(strings.TrimRight(logRes.Stdout, "\n"), "\n") {
@@ -136,7 +136,7 @@ func rewriteUnpushedIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[Rew
 			return nil, out, nil
 		}
 		if len(plan) > rewriteRangeCap {
-			return nil, out, &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("%d unpushed commits exceeds the per-call cap of %d", len(plan), rewriteRangeCap)}
+			return nil, out, toolErr(CodeTooLarge, fmt.Sprintf("%d unpushed commits exceeds the per-call cap of %d", len(plan), rewriteRangeCap))
 		}
 		out.Commits = plan
 		if len(plan) > rewritePlanCap {
@@ -162,7 +162,7 @@ func rewriteUnpushedIdentityTool(d *Deps, tokenID string) mcp.ToolHandlerFor[Rew
 				// A truncated commit object would be rebuilt corrupt and
 				// written with hash-object -w; refuse instead (same pattern
 				// as backupRefs in apply.go).
-				return nil, out, &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %s exceeds the %d byte capture cap and cannot be rewritten safely", plan[i].OldSHA, gitx.MaxCaptureBytes)}
+				return nil, out, toolErr(CodeTooLarge, fmt.Sprintf("commit %s exceeds the %d byte capture cap and cannot be rewritten safely", plan[i].OldSHA, gitx.MaxCaptureBytes))
 			}
 			obj := rewriteCommitObject(raw.Stdout, targetName, targetEmail, mapping)
 			res, err := d.gitStdin(ctx, repo, []byte(obj), "hash-object", "-t", "commit", "-w", "--stdin")

@@ -139,7 +139,7 @@ func applyCommits(d *Deps, tokenID string) mcp.ToolHandlerFor[ApplyCommitsInput,
 			return nil, out, err
 		}
 		if d.DataPlane == nil {
-			return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "data plane is not configured on this broker"}
+			return nil, out, toolErr(gitx.CodeGitError, "data plane is not configured on this broker")
 		}
 
 		if in.RequestState != "" {
@@ -156,7 +156,7 @@ func applyCommits(d *Deps, tokenID string) mcp.ToolHandlerFor[ApplyCommitsInput,
 			// pending request is authoritative for branch/base_sha/commits.
 			pend, patches, err := d.DataPlane.CompleteUpload(tokenID, repo.ID, in.RequestState)
 			if err != nil {
-				return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: err.Error()}
+				return nil, out, toolErr(CodeInvalidArg, err.Error())
 			}
 			commits := make([]commitWork, len(pend.Commits))
 			for i := range pend.Commits {
@@ -181,7 +181,7 @@ func applyCommits(d *Deps, tokenID string) mcp.ToolHandlerFor[ApplyCommitsInput,
 		}
 		state, instructions, err := d.DataPlane.BeginUpload(tokenID, repo.ID, in.Branch, in.BaseSHA, in.AllowNonempty, in.Commits)
 		if err != nil {
-			return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "begin upload: " + err.Error()}
+			return nil, out, toolErr(gitx.CodeGitError, "begin upload: "+err.Error())
 		}
 		out.Status = "upload_required"
 		out.RequestState = state
@@ -201,43 +201,43 @@ func applyCommits(d *Deps, tokenID string) mcp.ToolHandlerFor[ApplyCommitsInput,
 // time: counts, messages, declared sizes, and digest formats.
 func validateCommitMetadata(commits []dataplane.CommitMeta) error {
 	if len(commits) == 0 {
-		return &gitx.Error{Code: CodeInvalidArg, Message: "commits must list at least one commit"}
+		return toolErr(CodeInvalidArg, "commits must list at least one commit")
 	}
 	if len(commits) > maxApplyCommits {
-		return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("too many commits in one call (%d > %d); split the submission", len(commits), maxApplyCommits)}
+		return toolErr(CodeTooLarge, fmt.Sprintf("too many commits in one call (%d > %d); split the submission", len(commits), maxApplyCommits))
 	}
 	total := int64(0)
 	totalMsg := 0
 	for i, c := range commits {
 		if strings.TrimSpace(c.Message) == "" {
-			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("commit %d: message must not be empty", i)}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("commit %d: message must not be empty", i))
 		}
 		if len(c.Message) > maxCommitMessageBytes {
-			return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d: message exceeds the %d byte limit", i, maxCommitMessageBytes)}
+			return toolErr(CodeTooLarge, fmt.Sprintf("commit %d: message exceeds the %d byte limit", i, maxCommitMessageBytes))
 		}
 		totalMsg += len(c.Message)
 		if len(c.Patch.Name) > maxPatchNameBytes {
-			return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d: patch name exceeds the %d byte limit", i, maxPatchNameBytes)}
+			return toolErr(CodeTooLarge, fmt.Sprintf("commit %d: patch name exceeds the %d byte limit", i, maxPatchNameBytes))
 		}
 		if len(c.Patch.MimeType) > maxMimeTypeBytes {
-			return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d: patch MIME type exceeds the %d byte limit", i, maxMimeTypeBytes)}
+			return toolErr(CodeTooLarge, fmt.Sprintf("commit %d: patch MIME type exceeds the %d byte limit", i, maxMimeTypeBytes))
 		}
 		if c.Patch.Size <= 0 {
-			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("commit %d: patch size must be positive", i)}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("commit %d: patch size must be positive", i))
 		}
 		if c.Patch.Size > maxPatchBytes {
-			return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d: declared patch size %d exceeds the %d byte per-patch limit", i, c.Patch.Size, maxPatchBytes)}
+			return toolErr(CodeTooLarge, fmt.Sprintf("commit %d: declared patch size %d exceeds the %d byte per-patch limit", i, c.Patch.Size, maxPatchBytes))
 		}
 		if !sha256HexPattern.MatchString(c.Patch.SHA256) {
-			return &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("commit %d: patch sha256 must be 64 hex characters", i)}
+			return toolErr(CodeInvalidArg, fmt.Sprintf("commit %d: patch sha256 must be 64 hex characters", i))
 		}
 		total += c.Patch.Size
 	}
 	if total > maxTotalPatchBytes {
-		return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("total declared patch size %d bytes exceeds the %d byte per-call limit", total, maxTotalPatchBytes)}
+		return toolErr(CodeTooLarge, fmt.Sprintf("total declared patch size %d bytes exceeds the %d byte per-call limit", total, maxTotalPatchBytes))
 	}
 	if totalMsg > maxTotalMessageBytes {
-		return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("total commit message size %d bytes exceeds the %d byte per-call limit", totalMsg, maxTotalMessageBytes)}
+		return toolErr(CodeTooLarge, fmt.Sprintf("total commit message size %d bytes exceeds the %d byte per-call limit", totalMsg, maxTotalMessageBytes))
 	}
 	return nil
 }
@@ -321,7 +321,7 @@ func (d *Deps) runApply(ctx context.Context, repo repos.Repo, branch, baseSHA st
 
 	// The supplied base must name a commit the host knows.
 	if _, err := d.git(ctx, repo, "rev-parse", "--verify", baseSHA+"^{commit}"); err != nil {
-		return out, &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("base_sha %s is not known on this host", baseSHA)}
+		return out, toolErr(CodeInvalidArg, fmt.Sprintf("base_sha %s is not known on this host", baseSHA))
 	}
 
 	// Optimistic concurrency guard: host HEAD must equal base_sha exactly.
@@ -381,10 +381,7 @@ func (d *Deps) runBootstrap(ctx context.Context, repo repos.Repo, tokenID, branc
 	}
 	hadCommits := strings.TrimSpace(countRes.Stdout) != "0"
 	if hadCommits && !allowNonempty {
-		return out, &gitx.Error{
-			Code:    CodeInvalidArg,
-			Message: "refusing to bootstrap into a non-empty repository; pass allow_nonempty=true to override (existing refs are snapshotted to backup refs first and the override is audited)",
-		}
+		return out, toolErr(CodeInvalidArg, "refusing to bootstrap into a non-empty repository; pass allow_nonempty=true to override (existing refs are snapshotted to backup refs first and the override is audited)")
 	}
 
 	// Snapshot the pre-bootstrap state for rollback.
@@ -511,9 +508,9 @@ func parseAllPatches(commits []commitWork, foldCase bool) ([]*parsedPatch, error
 		if err != nil {
 			var gerr *gitx.Error
 			if errors.As(err, &gerr) {
-				cpy := *gerr
-				cpy.Message = fmt.Sprintf("commit %d: %s", i, gerr.Message)
-				return nil, &cpy
+				// Re-wrap through the constructor — the only construction
+				// path — preserving code/stderr/retryable (G8).
+				return nil, gitx.NewError(gerr.Code(), fmt.Sprintf("commit %d: %s", i, gerr.Message()), gerr.Stderr(), gerr.Retryable())
 			}
 			return nil, err
 		}
@@ -548,20 +545,20 @@ func checkBinaryResultCaps(parsed []*parsedPatch) error {
 				path = sec.oldPath
 			}
 			if sec.binaryResultSize > maxBinaryResultBytes {
-				return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d section %d (%q): binary result size %d bytes exceeds the %d byte per-file limit (%d MiB); larger files are not supported and Git LFS is not supported",
-					i+1, j+1, path, sec.binaryResultSize, maxBinaryResultBytes, maxBinaryResultBytes>>20)}
+				return toolErr(CodeTooLarge, fmt.Sprintf("commit %d section %d (%q): binary result size %d bytes exceeds the %d byte per-file limit (%d MiB); larger files are not supported and Git LFS is not supported",
+					i+1, j+1, path, sec.binaryResultSize, maxBinaryResultBytes, maxBinaryResultBytes>>20))
 			}
 			if sec.binaryProgramSize > maxBinaryProgramBytes {
-				return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d section %d (%q): declared delta program size %d bytes exceeds the %d byte limit",
-					i+1, j+1, path, sec.binaryProgramSize, maxBinaryProgramBytes)}
+				return toolErr(CodeTooLarge, fmt.Sprintf("commit %d section %d (%q): declared delta program size %d bytes exceeds the %d byte limit",
+					i+1, j+1, path, sec.binaryProgramSize, maxBinaryProgramBytes))
 			}
 			if sec.binaryReverseResultSize > maxBinaryResultBytes {
-				return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d section %d (%q): reverse (pre-image) binary size %d bytes exceeds the %d byte per-file limit (%d MiB)",
-					i+1, j+1, path, sec.binaryReverseResultSize, maxBinaryResultBytes, maxBinaryResultBytes>>20)}
+				return toolErr(CodeTooLarge, fmt.Sprintf("commit %d section %d (%q): reverse (pre-image) binary size %d bytes exceeds the %d byte per-file limit (%d MiB)",
+					i+1, j+1, path, sec.binaryReverseResultSize, maxBinaryResultBytes, maxBinaryResultBytes>>20))
 			}
 			if sec.binaryReverseProgramSize > maxBinaryProgramBytes {
-				return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("commit %d section %d (%q): reverse declared delta program size %d bytes exceeds the %d byte limit",
-					i+1, j+1, path, sec.binaryReverseProgramSize, maxBinaryProgramBytes)}
+				return toolErr(CodeTooLarge, fmt.Sprintf("commit %d section %d (%q): reverse declared delta program size %d bytes exceeds the %d byte limit",
+					i+1, j+1, path, sec.binaryReverseProgramSize, maxBinaryProgramBytes))
 			}
 			total += sec.binaryResultSize
 			if sec.binaryReverseResultSize >= 0 {
@@ -570,10 +567,10 @@ func checkBinaryResultCaps(parsed []*parsedPatch) error {
 		}
 	}
 	if total > maxTotalBinaryResultBytes {
-		return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("total binary result size %d bytes exceeds the %d byte per-call limit", total, maxTotalBinaryResultBytes)}
+		return toolErr(CodeTooLarge, fmt.Sprintf("total binary result size %d bytes exceeds the %d byte per-call limit", total, maxTotalBinaryResultBytes))
 	}
 	if revTotal > maxTotalBinaryResultBytes {
-		return &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("total reverse (pre-image) binary size %d bytes exceeds the %d byte per-call limit", revTotal, maxTotalBinaryResultBytes)}
+		return toolErr(CodeTooLarge, fmt.Sprintf("total reverse (pre-image) binary size %d bytes exceeds the %d byte per-call limit", revTotal, maxTotalBinaryResultBytes))
 	}
 	return nil
 }
@@ -727,22 +724,20 @@ func (d *Deps) applyCommitList(ctx context.Context, repo repos.Repo, commits []c
 }
 
 // commitFailError builds the structured error for a mid-list failure,
-// naming the commit and the stage that failed.
+// naming the commit and the stage that failed. The client-bound message
+// never includes git stderr; the stderr travels in the error value for
+// the audit log only (withGuard records it server-side). Threat model G8.
 func commitFailError(i int, message, stage string, err error) *gitx.Error {
 	code := gitx.CodeGitError
 	detail := err.Error()
+	var stderr string
 	var gerr *gitx.Error
 	if errors.As(err, &gerr) {
-		code = gerr.Code
-		detail = gerr.Message
-		if gerr.Stderr != "" {
-			detail += ": " + gerr.Stderr
-		}
+		code = gerr.Code()
+		detail = gerr.Message()
+		stderr = gerr.Stderr()
 	}
-	return &gitx.Error{
-		Code:    code,
-		Message: fmt.Sprintf("commit %d (%q) failed at %s: %s", i, clipUTF8(message, 80), stage, detail),
-	}
+	return gitx.NewError(code, fmt.Sprintf("commit %d (%q) failed at %s: %s", i, clipUTF8(message, 80), stage, detail), stderr, false)
 }
 
 // divergedError builds the base_sha mismatch error with divergence info.
@@ -758,11 +753,8 @@ func (d *Deps) divergedError(ctx context.Context, repo repos.Repo, base, head st
 			ahead, _ = strconv.Atoi(fields[1])  // in head but not base
 		}
 	}
-	return &gitx.Error{
-		Code: CodeDiverged,
-		Message: fmt.Sprintf("base_sha %s does not match host HEAD %s (tree %s): host is %d ahead / %d behind the supplied base; re-verify, pull, and re-base before resubmitting",
-			base, head, tree, ahead, behind),
-	}
+	return toolErr(CodeDiverged, fmt.Sprintf("base_sha %s does not match host HEAD %s (tree %s): host is %d ahead / %d behind the supplied base; re-verify, pull, and re-base before resubmitting",
+		base, head, tree, ahead, behind))
 }
 
 // currentSymref returns the full ref HEAD points at (e.g.

@@ -50,7 +50,7 @@ func deleteLocalBranchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[DeleteLoc
 			return nil, out, err
 		}
 		if d.currentBranch(ctx, repo) == in.Branch {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("refusing to delete branch %q: it is currently checked out on the host", in.Branch)}
+			return nil, out, toolErr(CodeInvalidArg, fmt.Sprintf("refusing to delete branch %q: it is currently checked out on the host", in.Branch))
 		}
 		tip, err := d.resolveBranch(ctx, repo, in.Branch)
 		if err != nil {
@@ -63,7 +63,7 @@ func deleteLocalBranchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[DeleteLoc
 		}
 		out.Target = target
 		if in.Branch == defaultBranchShortName(target) {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: fmt.Sprintf("refusing to delete the default branch %q", in.Branch)}
+			return nil, out, toolErr(CodeInvalidArg, fmt.Sprintf("refusing to delete the default branch %q", in.Branch))
 		}
 
 		// Content check: trial-merge the branch into the anchor. Deletion is
@@ -73,11 +73,7 @@ func deleteLocalBranchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[DeleteLoc
 		// refuses, fail-closed.
 		mres, err := d.git(ctx, repo, "merge-tree", "--write-tree", targetSHA, tip)
 		if err != nil {
-			return nil, out, &gitx.Error{
-				Code:    CodeInvalidArg,
-				Message: fmt.Sprintf("refusing to delete branch %q: it does not merge cleanly into %s (content not contained or conflicting)", in.Branch, target),
-				Stderr:  mres.Stderr,
-			}
+			return nil, out, gitx.NewError(CodeInvalidArg, fmt.Sprintf("refusing to delete branch %q: it does not merge cleanly into %s (content not contained or conflicting)", in.Branch, target), mres.Stderr, false)
 		}
 		mergedTree := trimLine(strings.SplitN(mres.Stdout, "\n", 2)[0])
 		tres, err := d.git(ctx, repo, "rev-parse", "--verify", targetSHA+"^{tree}")
@@ -85,10 +81,7 @@ func deleteLocalBranchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[DeleteLoc
 			return nil, out, err
 		}
 		if mergedTree != trimLine(tres.Stdout) {
-			return nil, out, &gitx.Error{
-				Code:    CodeInvalidArg,
-				Message: fmt.Sprintf("refusing to delete branch %q: its content is not contained in %s (a merge would change the tree)", in.Branch, target),
-			}
+			return nil, out, toolErr(CodeInvalidArg, fmt.Sprintf("refusing to delete branch %q: its content is not contained in %s (a merge would change the tree)", in.Branch, target))
 		}
 
 		// Delete the local ref only, guarded by the expected old value.
@@ -135,10 +128,7 @@ func (d *Deps) defaultBranchAnchor(ctx context.Context, repo repos.Repo) (name, 
 			return name, trimLine(res.Stdout), nil
 		}
 	}
-	return "", "", &gitx.Error{
-		Code:    CodeInvalidArg,
-		Message: "cannot determine the repo's default branch (no origin/HEAD and no main/master ref); set it on the host (git remote set-head origin -a) or delete the branch manually with plain git",
-	}
+	return "", "", toolErr(CodeInvalidArg, "cannot determine the repo's default branch (no origin/HEAD and no main/master ref); set it on the host (git remote set-head origin -a) or delete the branch manually with plain git")
 }
 
 // defaultBranchShortName maps an anchor display name ("origin/main" or

@@ -63,7 +63,7 @@ func verifyTool(d *Deps, tokenID string) mcp.ToolHandlerFor[VerifyInput, VerifyO
 			return nil, out, err
 		}
 		if in.HeadTreeSHA == "" {
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "head_tree_sha must not be empty"}
+			return nil, out, toolErr(CodeInvalidArg, "head_tree_sha must not be empty")
 		}
 		defer d.lock(repo.ID)()
 
@@ -73,11 +73,7 @@ func verifyTool(d *Deps, tokenID string) mcp.ToolHandlerFor[VerifyInput, VerifyO
 		// commands; a missing branch fails the first with a clean error.
 		cres, err := d.git(ctx, repo, "rev-parse", "--verify", in.Branch+"^{commit}")
 		if err != nil {
-			return nil, out, &gitx.Error{
-				Code:    CodeNotFound,
-				Message: "branch " + in.Branch + " does not exist on the host",
-				Stderr:  cres.Stderr,
-			}
+			return nil, out, gitx.NewError(CodeNotFound, "branch "+in.Branch+" does not exist on the host", cres.Stderr, false)
 		}
 		host.HeadSHA = trimLine(cres.Stdout)
 		tres, err := d.git(ctx, repo, "rev-parse", "--verify", in.Branch+"^{tree}")

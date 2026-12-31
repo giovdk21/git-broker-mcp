@@ -291,7 +291,7 @@ func TestExtractArchiveCaps(t *testing.T) {
 	big := buildTarGz(t, []tarEntry{{name: "big.bin", body: strings.Repeat("x", 100), mode: 0o644}})
 	if _, err := extractArchive(writeArchive(t, big), filepath.Join(t.TempDir(), "out"), 50, 1<<20, 100000); err == nil {
 		t.Error("per-file cap: expected too_large")
-	} else if gerr, ok := err.(*gitx.Error); !ok || gerr.Code != CodeTooLarge {
+	} else if gerr, ok := err.(*gitx.Error); !ok || gerr.Code() != CodeTooLarge {
 		t.Errorf("per-file cap error = %v, want too_large", err)
 	}
 	many := buildTarGz(t, []tarEntry{
@@ -300,7 +300,7 @@ func TestExtractArchiveCaps(t *testing.T) {
 	})
 	if _, err := extractArchive(writeArchive(t, many), filepath.Join(t.TempDir(), "out"), 1<<20, 100, 100000); err == nil {
 		t.Error("total cap: expected too_large")
-	} else if gerr, ok := err.(*gitx.Error); !ok || gerr.Code != CodeTooLarge {
+	} else if gerr, ok := err.(*gitx.Error); !ok || gerr.Code() != CodeTooLarge {
 		t.Errorf("total cap error = %v, want too_large", err)
 	}
 }
@@ -448,7 +448,7 @@ func TestBootstrapImportNonEmptyRefused(t *testing.T) {
 		repoInput: repoInput{Repo: "no-remote/local/app"}, RequestState: meta.RequestState,
 	})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
 		t.Fatalf("err = %v, want invalid_argument refusal", err)
 	}
 	if got := gitOut(t, dir, "rev-parse", "HEAD"); got != before {
@@ -603,7 +603,7 @@ func TestBootstrapImportMetadataValidation(t *testing.T) {
 	bad.Archive.Size = d.Archive.UploadMaxBytes() + 1
 	if err := call(bad); err == nil {
 		t.Error("over-cap declared size: expected rejection")
-	} else if gerr, ok := err.(*gitx.Error); !ok || gerr.Code != CodeTooLarge {
+	} else if gerr, ok := err.(*gitx.Error); !ok || gerr.Code() != CodeTooLarge {
 		t.Errorf("over-cap error = %v, want too_large", err)
 	}
 	// Note: tier enforcement lives in withGuard at registration (covered by

@@ -93,7 +93,7 @@ func TestDeleteLocalBranchTool(t *testing.T) {
 	gitOut(t, workDir, "checkout", "-q", "-b", "feature-unmerged", "origin/feature-unmerged")
 	gitOut(t, workDir, "checkout", "-q", "main")
 	_, err = del("feature-unmerged")
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
 		t.Errorf("unmerged delete: err = %v, want CodeInvalidArg", err)
 	}
 	if !refExists("refs/heads/feature-unmerged") {
@@ -113,7 +113,7 @@ func TestDeleteLocalBranchTool(t *testing.T) {
 	gitOut(t, workDir, "checkout", "-q", "-b", "feature-conflict", "origin/feature-conflict")
 	gitOut(t, workDir, "checkout", "-q", "main")
 	_, err = del("feature-conflict")
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
 		t.Errorf("conflicting delete: err = %v, want CodeInvalidArg", err)
 	}
 	if !refExists("refs/heads/feature-conflict") {
@@ -123,7 +123,7 @@ func TestDeleteLocalBranchTool(t *testing.T) {
 	// Case E: checked-out branch — refused.
 	gitOut(t, workDir, "checkout", "-q", "feature-unmerged")
 	_, err = del("feature-unmerged")
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg || !strings.Contains(gerr.Message, "checked out") {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg || !strings.Contains(gerr.Message(), "checked out") {
 		t.Errorf("checked-out delete: err = %v, want checked-out refusal", err)
 	}
 	gitOut(t, workDir, "checkout", "-q", "main")
@@ -132,20 +132,20 @@ func TestDeleteLocalBranchTool(t *testing.T) {
 	// default-branch guard fires, not the checked-out guard).
 	gitOut(t, workDir, "checkout", "-q", "feature-unmerged")
 	_, err = del("main")
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg || !strings.Contains(gerr.Message, "default branch") {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg || !strings.Contains(gerr.Message(), "default branch") {
 		t.Errorf("default-branch delete: err = %v, want default-branch refusal", err)
 	}
 	gitOut(t, workDir, "checkout", "-q", "main")
 
 	// Case G: backup namespace — refused by checkBranchName.
 	_, err = del("backup/x")
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
 		t.Errorf("backup namespace delete: err = %v, want CodeInvalidArg", err)
 	}
 
 	// Case H: unknown branch — not_found.
 	_, err = del("nonexistent")
-	if !errors.As(err, &gerr) || gerr.Code != CodeNotFound {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeNotFound {
 		t.Errorf("unknown branch delete: err = %v, want CodeNotFound", err)
 	}
 }
@@ -192,7 +192,7 @@ func TestDeleteLocalBranchNoOrigin(t *testing.T) {
 
 	_, err = del("unmerged")
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
 		t.Errorf("unmerged delete (no origin): err = %v, want CodeInvalidArg", err)
 	}
 	if gitOut(t, workDir, "for-each-ref", "refs/heads/unmerged") == "" {

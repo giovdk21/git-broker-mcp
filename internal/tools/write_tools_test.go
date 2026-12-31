@@ -137,7 +137,7 @@ func TestPushDeniedByRules(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := callTool(t, pushTool(d, tc.token), pushInput(tc.branch))
 			var gerr *gitx.Error
-			if !errors.As(err, &gerr) || gerr.Code != CodePushDenied {
+			if !errors.As(err, &gerr) || gerr.Code() != CodePushDenied {
 				t.Fatalf("err = %v, want code %q", err, CodePushDenied)
 			}
 		})
@@ -202,7 +202,7 @@ func TestPushMissingBranch(t *testing.T) {
 
 	_, err := callTool(t, pushTool(d, "writer"), pushInput("feature/nope"))
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeNotFound {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeNotFound {
 		t.Fatalf("err = %v, want code %q", err, CodeNotFound)
 	}
 }
@@ -293,12 +293,12 @@ func TestPullUnknownBase(t *testing.T) {
 
 	_, err := callTool(t, pullTool(d, "writer"), pullInput("main", "1111111111111111111111111111111111111111"))
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
 		t.Fatalf("err = %v, want code %q", err, CodeInvalidArg)
 	}
 	// Malformed base sha.
 	_, err = callTool(t, pullTool(d, "writer"), pullInput("main", "not-a-sha"))
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
 		t.Fatalf("err = %v, want code %q", err, CodeInvalidArg)
 	}
 }
@@ -316,7 +316,7 @@ func TestPullTooLarge(t *testing.T) {
 
 	_, err := callTool(t, pullTool(d, "writer"), pullInput("main", base))
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeTooLarge {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeTooLarge {
 		t.Fatalf("err = %v, want code %q", err, CodeTooLarge)
 	}
 }
@@ -372,7 +372,7 @@ func TestSwitchBranch(t *testing.T) {
 		repoInput: repoInput{Repo: "github.com/org/app"}, Branch: "feature/nope",
 	})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeNotFound {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeNotFound {
 		t.Fatalf("err = %v, want code %q", err, CodeNotFound)
 	}
 
@@ -381,7 +381,7 @@ func TestSwitchBranch(t *testing.T) {
 	_, err = callTool(t, switchBranchTool(d, "writer"), SwitchBranchInput{
 		repoInput: repoInput{Repo: "github.com/org/app"}, Branch: "main",
 	})
-	if !errors.As(err, &gerr) || gerr.Code != CodeHostDirty {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeHostDirty {
 		t.Fatalf("err = %v, want code %q", err, CodeHostDirty)
 	}
 }
@@ -411,7 +411,7 @@ func TestCreateBranch(t *testing.T) {
 		repoInput: repoInput{Repo: "github.com/org/app"}, Branch: "feature/new",
 	})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
 		t.Fatalf("err = %v, want code %q", err, CodeInvalidArg)
 	}
 
@@ -420,7 +420,7 @@ func TestCreateBranch(t *testing.T) {
 		_, err = callTool(t, createBranchTool(d, "writer"), CreateBranchInput{
 			repoInput: repoInput{Repo: "github.com/org/app"}, Branch: name,
 		})
-		if !errors.As(err, &gerr) || gerr.Code != CodeInvalidArg {
+		if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
 			t.Errorf("branch %q: err = %v, want code %q", name, err, CodeInvalidArg)
 		}
 	}

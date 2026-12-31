@@ -40,7 +40,7 @@ func TestSyncBranchTool(t *testing.T) {
 	// Unknown branch: not_found.
 	_, err = sync("nonexistent")
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeNotFound {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeNotFound {
 		t.Errorf("unknown branch: err = %v, want code %q", err, CodeNotFound)
 	}
 
@@ -121,7 +121,7 @@ func TestSyncBranchTool(t *testing.T) {
 	gitOut(t, workDir, "fetch", "origin")
 	writeFile(t, workDir, "dirty.txt", "dirty\n")
 	_, err = sync("main")
-	if !errors.As(err, &gerr) || gerr.Code != CodeHostDirty {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeHostDirty {
 		t.Errorf("dirty sync: err = %v, want code %q", err, CodeHostDirty)
 	}
 	if err := os.Remove(filepath.Join(workDir, "dirty.txt")); err != nil {
@@ -140,7 +140,7 @@ func TestSyncBranchTool(t *testing.T) {
 	gitOut(t, cloneDir, "push", "origin", "main")
 	gitOut(t, workDir, "fetch", "origin")
 	_, err = sync("main")
-	if !errors.As(err, &gerr) || gerr.Code != CodeDiverged {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeDiverged {
 		t.Errorf("diverged sync: err = %v, want code %q", err, CodeDiverged)
 	}
 	// The ref must be untouched by the refused sync.

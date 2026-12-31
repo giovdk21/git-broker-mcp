@@ -56,10 +56,10 @@ func cloneRepo(d *Deps, tokenID string) mcp.ToolHandlerFor[CloneRepoInput, Clone
 			return nil, out, err
 		}
 		if d.DataPlane == nil {
-			return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "data plane is not configured on this broker"}
+			return nil, out, toolErr(gitx.CodeGitError, "data plane is not configured on this broker")
 		}
 		if d.Git == nil {
-			return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "git executor is not configured"}
+			return nil, out, toolErr(gitx.CodeGitError, "git executor is not configured")
 		}
 		defer d.lock(repo.ID)()
 
@@ -79,7 +79,7 @@ func cloneRepo(d *Deps, tokenID string) mcp.ToolHandlerFor[CloneRepoInput, Clone
 		head, err := d.resolveBranch(ctx, repo, branch)
 		if err != nil {
 			if branch == "HEAD" {
-				return nil, out, &gitx.Error{Code: CodeNotFound, Message: "repo has no commits yet — nothing to clone (bootstrap it first with apply_commits or bootstrap_import)"}
+				return nil, out, toolErr(CodeNotFound, "repo has no commits yet — nothing to clone (bootstrap it first with apply_commits or bootstrap_import)")
 			}
 			return nil, out, err
 		}
@@ -92,7 +92,7 @@ func cloneRepo(d *Deps, tokenID string) mcp.ToolHandlerFor[CloneRepoInput, Clone
 		// dl-* naming lets the startup orphan sweep reap it after a crash.
 		randBytes := make([]byte, 8)
 		if _, err := rand.Read(randBytes); err != nil {
-			return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "random: " + err.Error()}
+			return nil, out, toolErr(gitx.CodeGitError, "random: "+err.Error())
 		}
 		spoolPath := filepath.Join(d.DataPlane.Dir(), "dl-clone-"+hex.EncodeToString(randBytes))
 		defer os.Remove(spoolPath) // no-op once BeginDownloadFile has renamed it
@@ -102,12 +102,12 @@ func cloneRepo(d *Deps, tokenID string) mcp.ToolHandlerFor[CloneRepoInput, Clone
 			return nil, out, err
 		}
 		if truncated {
-			return nil, out, &gitx.Error{Code: CodeTooLarge, Message: fmt.Sprintf("archive of %s exceeds the %d byte compressed cap (archive.upload_max_mb); ask the operator to raise it", branch, cap)}
+			return nil, out, toolErr(CodeTooLarge, fmt.Sprintf("archive of %s exceeds the %d byte compressed cap (archive.upload_max_mb); ask the operator to raise it", branch, cap))
 		}
 
 		instr, err := d.DataPlane.BeginDownloadFile(tokenID, repo.ID, "clone_repo", spoolPath, n, sum)
 		if err != nil {
-			return nil, out, &gitx.Error{Code: gitx.CodeGitError, Message: "begin download: " + err.Error()}
+			return nil, out, toolErr(gitx.CodeGitError, "begin download: "+err.Error())
 		}
 		out.Branch = branch
 		out.HeadSHA = head

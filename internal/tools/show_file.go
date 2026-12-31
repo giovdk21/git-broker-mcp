@@ -73,17 +73,10 @@ func showFile(d *Deps, tokenID string) mcp.ToolHandlerFor[ShowFileInput, ShowFil
 		// cat-file exit non-zero.
 		tres, err := d.git(ctx, repo, "cat-file", "-t", spec)
 		if err != nil {
-			return nil, out, &gitx.Error{
-				Code:    CodeNotFound,
-				Message: "no file at " + spec,
-				Stderr:  tres.Stderr,
-			}
+			return nil, out, gitx.NewError(CodeNotFound, "no file at "+spec, tres.Stderr, false)
 		}
 		if typ := trimLine(tres.Stdout); typ != "blob" {
-			return nil, out, &gitx.Error{
-				Code:    CodeInvalidArg,
-				Message: spec + " is a " + typ + ", not a file",
-			}
+			return nil, out, toolErr(CodeInvalidArg, spec+" is a "+typ+", not a file")
 		}
 		sres, err := d.git(ctx, repo, "cat-file", "-s", spec)
 		if err != nil {
@@ -115,10 +108,7 @@ func showFile(d *Deps, tokenID string) mcp.ToolHandlerFor[ShowFileInput, ShowFil
 
 		if in.WantContent {
 			if out.Size > maxDownloadBytes {
-				return nil, out, &gitx.Error{
-					Code:    CodeTooLarge,
-					Message: spec + " is " + strconv.FormatInt(out.Size, 10) + " bytes, over the " + strconv.Itoa(maxDownloadBytes) + " byte download limit",
-				}
+				return nil, out, toolErr(CodeTooLarge, spec+" is "+strconv.FormatInt(out.Size, 10)+" bytes, over the "+strconv.Itoa(maxDownloadBytes)+" byte download limit")
 			}
 			// Full read for the download, capture-capped at the download
 			// limit; the metadata read is reused when it was complete.
@@ -130,7 +120,7 @@ func showFile(d *Deps, tokenID string) mcp.ToolHandlerFor[ShowFileInput, ShowFil
 				content = cres.Stdout
 			}
 			if cres.Truncated || int64(len(content)) != out.Size {
-				return nil, out, &gitx.Error{Code: CodeTooLarge, Message: spec + " could not be read completely for download"}
+				return nil, out, toolErr(CodeTooLarge, spec+" could not be read completely for download")
 			}
 			dl, err := downloadInfo(d, tokenID, repo.ID, "show_file", []byte(content))
 			if err != nil {

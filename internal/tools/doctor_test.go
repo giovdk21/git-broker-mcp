@@ -394,14 +394,14 @@ func TestClassifyOriginError(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"timeout code", &gitx.Error{Code: gitx.CodeTimeout}, classTimeout},
-		{"cancelled code", &gitx.Error{Code: gitx.CodeCancelled}, classTimeout},
-		{"binary not found", &gitx.Error{Code: gitx.CodeBinaryNotFound}, classGeneric},
-		{"ssh auth", &gitx.Error{Code: gitx.CodeGitError, Stderr: "Permission denied (publickey)."}, classAuth},
-		{"https 403", &gitx.Error{Code: gitx.CodeGitError, Stderr: "fatal: unable to access 'https://x/': The requested URL returned error: 403"}, classAuth},
-		{"dns failure", &gitx.Error{Code: gitx.CodeGitError, Stderr: "fatal: unable to access 'https://x/': Could not resolve host: x"}, classNetwork},
-		{"connection refused", &gitx.Error{Code: gitx.CodeGitError, Stderr: "ssh: connect to host 127.0.0.1 port 22: Connection refused"}, classNetwork},
-		{"not a repo", &gitx.Error{Code: gitx.CodeGitError, Stderr: "fatal: not a git repository"}, classGeneric},
+		{"timeout code", gitx.NewError(gitx.CodeTimeout, "", "", false), classTimeout},
+		{"cancelled code", gitx.NewError(gitx.CodeCancelled, "", "", false), classTimeout},
+		{"binary not found", gitx.NewError(gitx.CodeBinaryNotFound, "", "", false), classGeneric},
+		{"ssh auth", gitx.NewError(gitx.CodeGitError, "", "Permission denied (publickey).", false), classAuth},
+		{"https 403", gitx.NewError(gitx.CodeGitError, "", "fatal: unable to access 'https://x/': The requested URL returned error: 403", false), classAuth},
+		{"dns failure", gitx.NewError(gitx.CodeGitError, "", "fatal: unable to access 'https://x/': Could not resolve host: x", false), classNetwork},
+		{"connection refused", gitx.NewError(gitx.CodeGitError, "", "ssh: connect to host 127.0.0.1 port 22: Connection refused", false), classNetwork},
+		{"not a repo", gitx.NewError(gitx.CodeGitError, "", "fatal: not a git repository", false), classGeneric},
 		{"plain error", errors.New("boom"), classGeneric},
 	}
 	for _, c := range cases {

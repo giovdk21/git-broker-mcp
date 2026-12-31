@@ -145,11 +145,11 @@ func TestBinaryNotFound(t *testing.T) {
 	}
 	_, err = e.Run(context.Background(), ghRepo(t), CLIGH, "pr", "view", "1")
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != gitx.CodeBinaryNotFound {
+	if !errors.As(err, &gerr) || gerr.Code() != gitx.CodeBinaryNotFound {
 		t.Fatalf("err = %v, want code %q", err, gitx.CodeBinaryNotFound)
 	}
-	if !strings.Contains(gerr.Message, "forge.gh_binary") {
-		t.Errorf("message %q should name the forge.gh_binary config key", gerr.Message)
+	if !strings.Contains(gerr.Message(), "forge.gh_binary") {
+		t.Errorf("message %q should name the forge.gh_binary config key", gerr.Message())
 	}
 }
 
@@ -253,11 +253,11 @@ func TestPreflightFailureNotCached(t *testing.T) {
 	}
 	_, err := e.Run(context.Background(), repo, CLIGH, "pr", "view", "1")
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeAuth {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeAuth {
 		t.Fatalf("err = %v, want code %q", err, CodeAuth)
 	}
-	if !strings.Contains(gerr.Message, "auth login") {
-		t.Errorf("message %q should tell the operator to run auth login", gerr.Message)
+	if !strings.Contains(gerr.Message(), "auth login") {
+		t.Errorf("message %q should tell the operator to run auth login", gerr.Message())
 	}
 
 	// After the operator fixes auth, the next call succeeds without a
@@ -293,11 +293,11 @@ func TestClassifyFailures(t *testing.T) {
 			fakecli.WriteResp(t, repo.Path, 1, "", tt.stderr, 1)
 			_, err := e.Run(context.Background(), repo, CLIGH, "pr", "view", "1")
 			var gerr *gitx.Error
-			if !errors.As(err, &gerr) || gerr.Code != tt.want {
+			if !errors.As(err, &gerr) || gerr.Code() != tt.want {
 				t.Fatalf("err = %v, want code %q", err, tt.want)
 			}
-			if tt.want == CodeDenied && !strings.Contains(gerr.Message, "broker ACL check passed") {
-				t.Errorf("denied message %q should explain the broker ACL already passed", gerr.Message)
+			if tt.want == CodeDenied && !strings.Contains(gerr.Message(), "broker ACL check passed") {
+				t.Errorf("denied message %q should explain the broker ACL already passed", gerr.Message())
 			}
 		})
 	}
@@ -312,14 +312,14 @@ func TestDeniedMessageOmitsClientContent(t *testing.T) {
 	fakecli.WriteResp(t, repo.Path, 1, "", "HTTP 403: Resource not accessible by integration", 1)
 	_, err := e.Run(context.Background(), repo, CLIGH, "pr", "comment", "5", "--body", "secret body text")
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeDenied {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeDenied {
 		t.Fatalf("err = %v, want code %q", err, CodeDenied)
 	}
-	if strings.Contains(gerr.Message, "secret body text") || strings.Contains(gerr.Message, "--body") {
-		t.Errorf("message leaks argv values: %q", gerr.Message)
+	if strings.Contains(gerr.Message(), "secret body text") || strings.Contains(gerr.Message(), "--body") {
+		t.Errorf("message leaks argv values: %q", gerr.Message())
 	}
-	if !strings.Contains(gerr.Message, "gh pr comment") {
-		t.Errorf("message %q should name the operation", gerr.Message)
+	if !strings.Contains(gerr.Message(), "gh pr comment") {
+		t.Errorf("message %q should name the operation", gerr.Message())
 	}
 }
 
@@ -422,11 +422,11 @@ func TestRunRefusesRepoWithoutOriginSlug(t *testing.T) {
 
 	_, err := e.Run(context.Background(), repo, CLIGH, "pr", "view", "5")
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeError {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeError {
 		t.Fatalf("err = %v, want CodeError", err)
 	}
-	if !strings.Contains(gerr.Message, "no origin slug") {
-		t.Errorf("message = %q, want it to mention the missing origin slug", gerr.Message)
+	if !strings.Contains(gerr.Message(), "no origin slug") {
+		t.Errorf("message = %q, want it to mention the missing origin slug", gerr.Message())
 	}
 	if calls := fakecli.ReadCalls(t, repo.Path); len(calls) != 0 {
 		t.Errorf("calls = %d, want 0 (refused before preflight)", len(calls))

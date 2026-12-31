@@ -110,7 +110,7 @@ func TestBinaryBombRejectedIntegration(t *testing.T) {
 	_, err = applyViaUpload(t, d, env, "writer", applyInput("github.com/org/app", "main", base),
 		[]string{"bomb"}, [][]byte{patch})
 	var gerr *gitx.Error
-	if !errors.As(err, &gerr) || gerr.Code != CodeTooLarge {
+	if !errors.As(err, &gerr) || gerr.Code() != CodeTooLarge {
 		t.Fatalf("err = %v, want too_large", err)
 	}
 	if got := gitOut(t, host, "rev-parse", "HEAD"); got != base {

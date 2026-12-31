@@ -6,8 +6,6 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-
-	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 )
 
 // maxDiffFiles caps the per-file list in a compact diff response; totals
@@ -82,7 +80,7 @@ func diffTool(d *Deps, tokenID string) mcp.ToolHandlerFor[DiffInput, DiffOutput]
 			}
 			args = append(args, in.BaseRef)
 		case in.TargetRef != "":
-			return nil, out, &gitx.Error{Code: CodeInvalidArg, Message: "target_ref requires base_ref"}
+			return nil, out, toolErr(CodeInvalidArg, "target_ref requires base_ref")
 		}
 		if in.Path != "" {
 			if err := validateRepoPath(in.Path); err != nil {
@@ -155,10 +153,7 @@ func diffTool(d *Deps, tokenID string) mcp.ToolHandlerFor[DiffInput, DiffOutput]
 				return nil, out, err
 			}
 			if fres.Truncated || len(fres.Stdout) > maxDownloadBytes {
-				return nil, out, &gitx.Error{
-					Code:    CodeTooLarge,
-					Message: "full patch exceeds the " + strconv.Itoa(maxDownloadBytes) + " byte download limit; narrow the diff with base_ref/target_ref/path",
-				}
+				return nil, out, toolErr(CodeTooLarge, "full patch exceeds the "+strconv.Itoa(maxDownloadBytes)+" byte download limit; narrow the diff with base_ref/target_ref/path")
 			}
 			dl, err := downloadInfo(d, tokenID, repo.ID, "diff", []byte(fres.Stdout))
 			if err != nil {
