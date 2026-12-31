@@ -40,10 +40,14 @@ to trust Caddy's internal CA** (or your own certificates); see
 URLs (uploads/downloads) are minted from `server.public_url`. If it is left
 at the derived default (`http://127.0.0.1:8765` from `server.listen`), the
 client harness bypasses the proxy — and TLS — entirely, and the capability
-URL (the *sole* credential on `/dp/*`) travels in plain HTTP. Set it to the
-public https origin in `config.json` (editable in the config editor's
-Advanced section). It must match **exactly** the origin the proxy exposes —
-scheme, host, and port:
+URL (the *sole* credential on `/dp/*`) travels in plain HTTP. Set
+`server.public_url` in the broker's `config.json` to the public https origin
+(editable in the config editor's **Advanced** section):
+
+![Config editor — Advanced section: `server.public_url` set to the public https origin](media/settings_public_url.jpg)
+
+It must match **exactly** the origin the proxy exposes — scheme, host, and
+port:
 
 IP + port style (matches the canonical Caddyfile below):
 ```json

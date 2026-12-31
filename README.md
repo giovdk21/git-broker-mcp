@@ -45,11 +45,13 @@ enforcement, and the audit trail stay on the host.
 
 > **Token secrets are scoped to one token each.** The broker authenticates
 > each secret as exactly one token, so a leaked secret grants only that token's
-> repositories and tier — never another token's.
+> repositories and tier — never another token's. When configured as
+> recommended, it only works inside your own LAN, and you can replace it in
+> one click from the config editor.
 
 **The access model** — per-token tiers on `test-repo` and `test-repo-2`: agent-readonly gets read, agent-trusted gets read+commit (click for the full matrix):
 
-<a href="docs/media/config_repos.jpg"><img src="docs/media/config_access.png" alt="Config editor: per-token tiers on test-repo and test-repo-2 — agent-readonly has read, agent-trusted has read+commit" width="640"/></a>
+<a href="docs/media/config_repos.jpg"><img src="docs/media/config_repos_cropped.png" alt="Config editor: per-token tiers on test-repo and test-repo-2 — agent-readonly has read, agent-trusted has read+commit" width="640"/></a>
 
 **The model enforced** — a push denied on `test-repo-2`: read+commit tier, no origin remote (click for full size):
 
@@ -178,12 +180,13 @@ profile:
 
 **On a headless host?** (no display for a local browser — e.g. a VM) choose a
 fixed port such as `8877`. From your workstation, start
-`ssh -L 8877:127.0.0.1:8877 <user>@<host>`, then on the host run
+`ssh -N -L 8877:127.0.0.1:8877 <user>@<host>` (no remote shell — tunnel
+only), then on the host run
 `git-broker-mcp config --no-browser --port 8877` and open the printed URL in
 your local browser. The tunnel command can be reused across editor runs;
 the random URL path token still changes every run, so copy the full printed
 URL each time. Without `--port`, the editor chooses an ephemeral port and you
-use that printed port in `ssh -L <port>:127.0.0.1:<port> <user>@<host>`.
+use that printed port in `ssh -N -L <port>:127.0.0.1:<port> <user>@<host>`.
 The editor only ever listens on loopback — the SSH tunnel extends reach and
 inherits SSH's authentication. The native folder picker needs a display on
 the host; on a headless host, type or paste the path into the editor's path

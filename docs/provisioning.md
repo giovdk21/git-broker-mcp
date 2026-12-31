@@ -10,13 +10,33 @@ from README *Getting started* step 1; use it alongside `init` either way.
 start on older git (startup version check; see
 [known-limitations.md](known-limitations.md)).
 
-## What the broker HOME is
+## Overview
 
-Every git subprocess the broker runs gets an isolated, broker-owned `HOME`
-(and `XDG_CONFIG_HOME`) — never your real home directory. Inside that
-environment git is fully non-interactive: `GIT_TERMINAL_PROMPT=0`, askpass
-helpers point at a no-op, ssh runs with `BatchMode=yes`, hooks are disabled,
-and the environment is a whitelist (no inherited secrets). Consequences:
+The recommended setup is to run git-broker-mcp on a **dedicated PC or VM**
+where you already keep (or intend to keep) the Git repositories you want to
+expose to AI agents.
+
+The broker runs as an MCP server on this machine. The config editor
+discovers your existing local clones under the scan roots you pick; the
+broker then performs Git operations on the repos you grant, on behalf of
+connected MCP clients.
+
+## Why the broker has its own HOME
+
+The broker uses a dedicated `HOME` directory, separate from the HOME of the
+operating-system user running it. Git credentials are normally stored in the
+user's environment (`~/.gitconfig`, `~/.git-credentials`, `~/.ssh`); without
+isolation the broker could inadvertently inherit your personal Git
+configuration and credentials.
+
+With its own HOME the broker has independent Git credentials: you can use
+your personal GitHub account in your normal terminal while the broker uses a
+dedicated, restricted token or SSH key.
+
+Inside that HOME, git is fully non-interactive: `GIT_TERMINAL_PROMPT=0`,
+askpass helpers point at a no-op, ssh runs with `BatchMode=yes`, hooks are
+disabled, and the environment is a whitelist (no inherited secrets).
+Consequences:
 
 - git reads its config, credentials and SSH material **only** from the broker
   HOME — so that is where provisioning happens.
@@ -33,6 +53,39 @@ Default locations (override with `init --home-dir` or `git.home_dir`):
 
 Below, `<broker-home>` means that directory. On POSIX keep it mode `0700` and
 the files inside mode `0600`.
+
+Shell note: the examples below use POSIX syntax (`HOME=<broker-home> <cmd>`).
+On Windows they work as-is in **Git Bash**; in PowerShell set
+`$env:HOME = "<broker-home>"` first, and in cmd use `set "HOME=<broker-home>"`.
+
+## Typical setup
+
+A typical setup consists of the following steps, all on the broker machine:
+
+1. **Initialize the broker HOME.** Run `git-broker-mcp init` on the broker
+   machine. This creates the required directory structure and prepares the
+   Git configuration for the forge hosts you specify (structure only — tokens
+   are never typed into `init`). See
+   [Forge hosts](#forge-hosts-the-init-prompt).
+2. **Configure Git authentication.** Add the credentials the broker should
+   use for HTTPS or SSH remotes. These credentials belong to the broker HOME,
+   not your normal user HOME. See [SSH remotes](#ssh-remotes) and
+   [HTTPS remotes](#https-remotes).
+3. **Clone your repositories.** Clone the repositories you want to expose
+   onto the broker machine, preferably under a common directory such as
+   `~/repos`. The config editor discovers existing clones under the scan roots
+   you pick — it never clones anything itself. See
+   [Cloning repos into a scan root](#cloning-repos-into-a-scan-root).
+4. **Configure Forge CLI authentication (optional).** If you want to use the
+   merge tier for pull requests or merge requests, configure `gh` and/or
+   `glab`. These CLIs have separate authentication from Git, so configure
+   their credentials independently. You can skip this step if you only need
+   Git operations. See
+   [Forge CLI tier](#forge-cli-tier-merge-tier-only).
+
+The rest of this document is the reference behind those steps — read it when
+a step needs detail, or when you provision by hand. When provisioning is
+done, continue with [Next steps](#next-steps).
 
 ## The three credential stores (they are separate)
 
@@ -138,15 +191,24 @@ re-run it later to add hosts. For each host it then offers SSH and HTTPS setup
 
 **GitHub — fine-grained personal access token**
 (*Settings → Developer settings → Personal access tokens → Fine-grained
-tokens*):
+tokens*). Example permission set — adjust at your discretion and make sure
+you understand what each grant allows before saving. The broker only needs
+the rows your tiers call for (see the tier table below); the optional rows
+are for your own tooling:
 
 | Setting | Value |
 |---|---|
 | Resource owner | you (or your org) |
 | Repository access | *Selected repositories* (recommended) or *All repositories* |
-| Permissions → Contents | **Read** — or **Read and write** if the broker should push |
-| Permissions → Pull requests | **Read and write** — needed for the merge tier (`gh` PR tools) |
-| Permissions → Metadata | Read (granted automatically) |
+| Permissions → Contents | **Read** — or **Read and write** if the broker should push (commits, branches, tags, releases) |
+| Permissions → Workflows | Read and write **only if** commits may add or update `.github/workflows/*` files — otherwise leave off |
+| Permissions → Pull requests | **Read and write** — needed for the merge tier (`gh` PR tools); drop to Read-only or remove if you never grant it |
+| Permissions → Issues | not needed by the broker — grant only if you triage issues/labels with your own tools |
+| Permissions → Actions | Read-only, optional — viewing runs/artifacts |
+| Permissions → Commit statuses | Read-only, optional — viewing CI state |
+| Permissions → Deployments | Read-only, optional — viewing deployment status |
+| Permissions → Dependabot alerts | Read-only, optional — security visibility |
+| Permissions → Metadata | Read (granted automatically — GitHub forces this on fine-grained PATs) |
 | Expiration | set one; rotate on schedule |
 
 Use it as the password in the `.git-credentials` line with **your GitHub
@@ -159,13 +221,29 @@ account):
 
 | Scope | Needed for |
 |---|---|
-| `read_repository` | clone/fetch over HTTPS |
-| `write_repository` | push over HTTPS (push tier) |
+| `read_repository` | clone/fetch over HTTPS (read-only tier) |
+| `write_repository` | clone/fetch **and** push over HTTPS — it includes read, so it alone covers the push tier |
 | `api` | the merge tier (`glab` MR tools) — broad; grant only if you use it |
+
+Quick create with legacy scopes prefilled:
+[GitLab → personal access tokens (`api,write_repository`)](https://gitlab.com/-/user_settings/personal_access_tokens?scopes=api,write_repository)
+— drop `api` from the URL if you never grant the merge tier. Fine-grained
+PATs exist on newer GitLab versions, but the required permission set varies
+by version — verify on your instance instead of trusting a generic list.
 
 Over HTTPS GitLab accepts **any non-blank username** with the token as
 password (convention: your username or the bot's). CLI tier:
 `glab auth login --hostname gitlab.com`.
+
+**Which tier needs which permission.** Plain commit/push never involves
+`gh`/`glab` — those CLIs only serve the merge tier:
+
+| Broker tier | What it adds | GitHub fine-grained PAT | GitLab scope |
+|---|---|---|---|
+| read | clone/fetch | Contents: Read | `read_repository` |
+| read+commit | local commits (no origin) | — same as read | — same as read |
+| read+commit+push | push to origin | Contents: Read and write | `write_repository` (includes read) |
+| read+commit+push+merge | PR/MR tools via `gh`/`glab` | + Pull requests: Read and write | + `api` |
 
 General: least privilege, short expiry, one dedicated token per forge for the
 broker — do not reuse your daily-drive personal token. A missing scope
