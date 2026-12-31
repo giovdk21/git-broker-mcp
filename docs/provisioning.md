@@ -228,6 +228,10 @@ origin.
 1. `git-broker-mcp config` — pick the scan root folder(s); the scanner lists
    the repos it finds; create broker tokens and grant per-repo tiers; save.
 2. `git-broker-mcp serve` — see README *Getting started* steps 2–3.
+3. Ask your agent to call the broker's `doctor` tool — it re-checks this
+   provisioning end to end (origin auth over https/ssh, `gh`/`glab` auth,
+   broker HOME permissions, SSH `known_hosts`) and returns a PASS/FAIL
+   checklist; see README *Getting started* step 5 for a paste-ready prompt.
 
 ## Manual file reference
 

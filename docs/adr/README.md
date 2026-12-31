@@ -33,3 +33,4 @@ the index.
 | [0020](0020-identity-tools-opt-in.md) | Identity tools are opt-in (`identity_tools.enabled`, default false) | accepted |
 | [0021](0021-fetch-prune-default.md) | Fetch prunes remote-tracking refs by default | accepted |
 | [0022](0022-branch-lifecycle-tools.md) | Branch-lifecycle tools: `sync_branch` and `delete_local_branch` at commit tier | accepted |
+| [0023](0023-doctor-provisioning-checklist.md) | Doctor tool: read-tier provisioning verification checklist | accepted |

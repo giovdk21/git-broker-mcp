@@ -243,7 +243,29 @@ handed to clients are built from it.
 anything beyond that, see [docs/reverse-proxy.md](docs/reverse-proxy.md) to
 terminate TLS at a reverse proxy.
 
-### 5. Optional: validate your setup
+### 5. Verify provisioning: ask your agent to run `doctor`
+
+The broker exposes a `doctor` MCP tool that returns a fixed set of
+aggregated pass/fail/skip lines about your provisioning: broker HOME
+permissions, SSH `known_hosts`, origin connectivity per mechanism
+(https/ssh/local), `gh`/`glab` auth, and an optional check of your linked
+repo. The line count never changes with your repos; connectivity lines
+aggregate over the repos the token can read — `fail` means at least one
+failed, without naming which (the per-repo detail is recorded in the
+broker's audit log on the host if you need to find it). Lines marked
+`needed: false` are fine to fail when you don't use that capability; two
+lines are filled in by the agent itself (skill active, project linked).
+Paste this to your agent:
+
+> Run the broker's `doctor` tool, fill in the two agent-reported lines (is
+> the git-broker-client skill active in this client — not installed or
+> disabled counts as no? is this project linked and enabled via
+> .git-broker-mcp.local.json?), and show me the completed checklist —
+> anything that failed and what to fix. If a connectivity line failed and
+> you need to know which repo caused it, check the broker's audit log on
+> the host.
+
+### 6. Optional: deeper end-to-end smoke test
 
 [`docs/reference-harness.py`](docs/reference-harness.py) is a stdlib-only
 Python smoke test that runs the full client loop against your running broker

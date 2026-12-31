@@ -156,7 +156,8 @@ do not ship in the release binaries.
   - I3 a session ID is valid only with its creating token. Enforced: `internal/tools/tools.go` `NewHandler`.
   - I4 request bodies have a read deadline and sessions idle-expire. Enforced: `internal/tools/tools.go` `withReadDeadline`.
   - I5 authenticated requests are rate-limited per token, failed auth per IP. Enforced: `internal/ratelimit/ratelimit.go` `Limiter`.
-- sinks: tool handlers that mutate host repos or spend origin credentials.
+  - I27 doctor returns only fixed, hardcoded, aggregated check results — never raw subprocess output, origin URLs, or host paths; per-repo failure detail goes to the audit log (operator-only) instead. Enforced: `internal/tools/doctor.go` `runDoctorChecks`.
+- sinks: tool handlers that mutate host repos or spend/read origin credentials (doctor reads them for connectivity checks).
 
 ### S2 Data plane
 - paths: `internal/dataplane/*.go`
@@ -245,3 +246,4 @@ do not ship in the release binaries.
 - G5 the identity tools are disabled unless the operator opted in. Enforced: `internal/tools/identity.go` `identityToolsGate`; ADR 0020.
 - G6 `sync_branch` fast-forwards only: diverged branches (ahead and behind) are refused, never forced, and the worktree must be clean when the branch is checked out. Enforced: `internal/tools/sync.go`; ADR 0022.
 - G7 `delete_local_branch` deletes only local refs whose content is contained in the default branch, anchored to `origin/<default>` (unforgeable by commit-tier agents); no free-form target input exists. Enforced: `internal/tools/delete.go`; ADR 0022.
+- G8 no raw host subprocess output (stdout/stderr) reaches MCP clients, anywhere: tools return parsed metadata (ADR 0004) or hardcoded messages, and gitx errors are URL-userinfo-redacted at construction (Message + Stderr) so no call site can leak origin credentials to clients or the audit log. Enforced: `internal/gitx/gitx.go` `newError`, `internal/tools/repo.go` `runGit`; locked by `internal/gitx/gitx_test.go` `TestErrorRedactionAtConstruction`.
