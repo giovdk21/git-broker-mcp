@@ -83,6 +83,9 @@ func TestDoctorFixedLineCount(t *testing.T) {
 			t.Fatalf("doctor (n=%d): %v", n, err)
 		}
 		assertFixedLines(t, out)
+		if c := findCheck(t, out, "client_skill"); c.Status != DoctorAgent || !c.Needed {
+			t.Errorf("client_skill (n=%d) = %+v, want agent+needed", n, c)
+		}
 	}
 }
 

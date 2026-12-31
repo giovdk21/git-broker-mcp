@@ -311,7 +311,7 @@ func runDoctorChecks(ctx context.Context, d *Deps, tokenID string, in DoctorInpu
 	// cannot see whether a skill is installed-but-disabled — while the link
 	// line distinguishes three states because the agent can read the link
 	// file itself.
-	add("client_skill", DoctorAgent, false, "agent-reported: report whether the git-broker-client skill is active in this client (pass) or not active — not installed or disabled in the harness (fail — point the user to the README install/enable step)")
+	add("client_skill", DoctorAgent, true, "agent-reported: report whether the git-broker-client skill is active in this client (pass) or not active — not installed or disabled in the harness (fail — point the user to the README install/enable step)")
 	add("client_link", DoctorAgent, false, "agent-reported: report which applies — linked and enabled (.git-broker-mcp.local.json enabled: true → pass); present but opted out (enabled: false → fail, respect the opt-out); no link file (fail — offer the one-time linking flow)")
 	return out
 }
