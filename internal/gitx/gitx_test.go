@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -229,6 +230,11 @@ func TestHelperProcess(t *testing.T) {
 		data, _ := io.ReadAll(os.Stdin)
 		_, _ = os.Stdout.Write(data)
 		os.Exit(0)
+	case "leak-url":
+		// Simulates a git that echoes an origin URL with embedded
+		// credentials in its error output.
+		fmt.Fprintln(os.Stderr, "fatal: unable to access 'https://user:topsecret@example.com/org/app.git/': Could not resolve host")
+		os.Exit(3)
 	}
 }
 
@@ -645,5 +651,57 @@ func TestCheckMinVersion(t *testing.T) {
 	ex := newTestExecutor(t)
 	if err := ex.CheckMinVersion(context.Background()); err != nil {
 		t.Fatalf("dev machine git should satisfy the %s floor: %v", MinGitVersion, err)
+	}
+}
+
+// TestErrorRedactionAtConstruction locks threat model G8: executor errors
+// are URL-userinfo-redacted at construction (Message and Stderr), so no
+// call site can leak origin credentials to clients or the audit log by
+// forgetting to scrub.
+func TestErrorRedactionAtConstruction(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+
+	// Stderr path: the helper prints an origin URL with userinfo to stderr.
+	ex := &Executor{
+		gitPath: exe,
+		env:     append(os.Environ(), "GO_WANT_HELPER_PROCESS=leak-url"),
+		Timeout: 5 * time.Second,
+	}
+	_, err = ex.GitTimeout(context.Background(), dir, 5*time.Second, "-test.run=TestHelperProcess")
+	var gerr *Error
+	if !errors.As(err, &gerr) {
+		t.Fatalf("error = %v, want *Error", err)
+	}
+	if strings.Contains(gerr.Stderr, "topsecret") || strings.Contains(gerr.Error(), "topsecret") {
+		t.Errorf("stderr not redacted: %q", gerr.Stderr)
+	}
+	if !strings.Contains(gerr.Stderr, "<redacted>@") {
+		t.Errorf("stderr missing redaction marker: %q", gerr.Stderr)
+	}
+
+	// Message path: the URL travels in argv, which the timeout Message
+	// embeds via strings.Join(args, " ").
+	ex2 := &Executor{
+		gitPath: exe,
+		env:     append(os.Environ(), "GO_WANT_HELPER_PROCESS=1"),
+		Timeout: 5 * time.Second,
+	}
+	_, err = ex2.GitTimeout(context.Background(), dir, 200*time.Millisecond,
+		"-test.run=TestHelperProcess", "https://user:topsecret@127.0.0.1:1/x.git")
+	if !errors.As(err, &gerr) {
+		t.Fatalf("error = %v, want *Error", err)
+	}
+	if gerr.Code != CodeTimeout {
+		t.Fatalf("code = %q, want %q", gerr.Code, CodeTimeout)
+	}
+	if strings.Contains(gerr.Message, "topsecret") || strings.Contains(gerr.Error(), "topsecret") {
+		t.Errorf("message not redacted: %q", gerr.Message)
+	}
+	if !strings.Contains(gerr.Message, "<redacted>@") {
+		t.Errorf("message missing redaction marker: %q", gerr.Message)
 	}
 }

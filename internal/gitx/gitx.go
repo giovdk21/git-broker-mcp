@@ -57,7 +57,10 @@ const (
 )
 
 // Error is a structured tool/executor failure: stable code, human message,
-// retryable hint, and (capped, URL-redacted) stderr for git failures.
+// retryable hint, and capped stderr. Message and Stderr are URL-userinfo-
+// redacted at construction (newError) so no caller can leak origin
+// credentials to clients or the audit log by forgetting to scrub (threat
+// model G8).
 type Error struct {
 	Code      string
 	Message   string
@@ -74,6 +77,18 @@ func (e *Error) Error() string {
 		s += ": " + e.Stderr
 	}
 	return s
+}
+
+// newError builds an Error with URL userinfo redacted from Message and
+// Stderr at construction. Every executor error path goes through it, so
+// redaction cannot be forgotten at a call site.
+func newError(code, message, stderr string, retryable bool) *Error {
+	return &Error{
+		Code:      code,
+		Message:   RedactURLs(message),
+		Retryable: retryable,
+		Stderr:    RedactURLs(stderr),
+	}
 }
 
 // Result is the captured output of one command.
@@ -447,12 +462,8 @@ func (e *Executor) runWriter(ctx context.Context, dir string, timeout time.Durat
 	setProcAttr(cmd)
 
 	if err := cmd.Start(); err != nil {
-		res.Stderr = errBuf.buf.String()
-		return res, &Error{
-			Code:    CodeGitError,
-			Message: fmt.Sprintf("start %s: %v", filepath.Base(bin), err),
-			Stderr:  clip(res.Stderr, stderrInError),
-		}
+		res.Stderr = RedactURLs(errBuf.buf.String())
+		return res, newError(CodeGitError, fmt.Sprintf("start %s: %v", filepath.Base(bin), err), clip(res.Stderr, stderrInError), false)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -463,37 +474,20 @@ func (e *Executor) runWriter(ctx context.Context, dir string, timeout time.Durat
 		killTree(cmd)
 		runErr = <-done
 	}
-	res.Stderr = errBuf.buf.String()
+	res.Stderr = RedactURLs(errBuf.buf.String())
 
 	if ctx.Err() == context.DeadlineExceeded {
-		return res, &Error{
-			Code:      CodeTimeout,
-			Message:   fmt.Sprintf("command timed out after %s: %s %s", timeout, filepath.Base(bin), strings.Join(args, " ")),
-			Retryable: true,
-			Stderr:    clip(res.Stderr, stderrInError),
-		}
+		return res, newError(CodeTimeout, fmt.Sprintf("command timed out after %s: %s %s", timeout, filepath.Base(bin), strings.Join(args, " ")), clip(res.Stderr, stderrInError), true)
 	}
 	if ctx.Err() == context.Canceled {
-		return res, &Error{
-			Code:    CodeCancelled,
-			Message: fmt.Sprintf("command cancelled: %s %s", filepath.Base(bin), strings.Join(args, " ")),
-			Stderr:  clip(res.Stderr, stderrInError),
-		}
+		return res, newError(CodeCancelled, fmt.Sprintf("command cancelled: %s %s", filepath.Base(bin), strings.Join(args, " ")), clip(res.Stderr, stderrInError), false)
 	}
 	if runErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(runErr, &exitErr) {
-			return res, &Error{
-				Code:    CodeGitError,
-				Message: fmt.Sprintf("%s %s failed: %s", filepath.Base(bin), strings.Join(args, " "), exitErr.ProcessState),
-				Stderr:  clip(res.Stderr, stderrInError),
-			}
+			return res, newError(CodeGitError, fmt.Sprintf("%s %s failed: %s", filepath.Base(bin), strings.Join(args, " "), exitErr.ProcessState), clip(res.Stderr, stderrInError), false)
 		}
-		return res, &Error{
-			Code:    CodeGitError,
-			Message: fmt.Sprintf("run %s: %v", filepath.Base(bin), runErr),
-			Stderr:  clip(res.Stderr, stderrInError),
-		}
+		return res, newError(CodeGitError, fmt.Sprintf("run %s: %v", filepath.Base(bin), runErr), clip(res.Stderr, stderrInError), false)
 	}
 	return res, nil
 }
@@ -541,7 +535,7 @@ func (e *Executor) GitToFile(ctx context.Context, dir string, timeout time.Durat
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return 0, "", false, &Error{Code: CodeGitError, Message: fmt.Sprintf("create spool file: %v", err)}
+		return 0, "", false, newError(CodeGitError, fmt.Sprintf("create spool file: %v", err), "", false)
 	}
 	defer func() {
 		f.Close()
@@ -555,7 +549,7 @@ func (e *Executor) GitToFile(ctx context.Context, dir string, timeout time.Durat
 		return 0, "", false, err
 	}
 	if err = f.Close(); err != nil {
-		return 0, "", false, &Error{Code: CodeGitError, Message: fmt.Sprintf("close spool file: %v", err)}
+		return 0, "", false, newError(CodeGitError, fmt.Sprintf("close spool file: %v", err), "", false)
 	}
 	return w.n, hex.EncodeToString(w.h.Sum(nil)), w.truncated, nil
 }
