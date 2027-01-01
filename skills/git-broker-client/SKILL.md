@@ -110,6 +110,12 @@ the link file:
 
 Rules:
 
+- **Host and client commit shas never match — by design, permanently.** The
+  broker re-authors every commit under the host identity with fresh
+  timestamps, so identical content has different shas on each side. Judge
+  sync state by tree hash (`verify`), never by sha equality, and pass the
+  last broker-reported **host** sha as `base_sha` to `pull` /
+  `apply_commits` (client shas do not exist on the host).
 - After a merge on the forge (via `merge_pr` or a human on the web UI, any
   merge method): run `fetch` → `sync_branch <target>` → `pull` →
   `delete_local_branch <source>` (optional cleanup). `fetch` prunes
@@ -154,7 +160,9 @@ Rules:
     `python scripts/harness.py get --url <download-url> --out <file> --sha256 <expected> --size <n>`;
     it verifies digest and size before writing. For `pull`, then apply the
     patch locally (`git apply`), commit, and re-verify with `verify` (the
-    tree hash must match `head_tree_sha`).
+    tree hash must match `head_tree_sha`). The commit you create locally is
+    your own — its sha will differ from the host's sha for the same tree.
+    That is expected; the client never adopts host commits.
 
 ### Troubleshooting: commit author identity (email privacy / attribution)
 
