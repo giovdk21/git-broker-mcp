@@ -70,6 +70,14 @@ Minimal example:
 | `archive.max_entries` | `100000` | Maximum tar entries accepted on archive extraction (files, directories, symlinks and metadata headers alike) |
 | `identity_tools.enabled` | `false` | Gates `set_repo_identity` / `rewrite_unpushed_identity` (config editor, General section); takes effect after a broker restart |
 
+**Host-clone config mutation:** the `push` tool auto-tracks upstream on the
+first successful push of a branch when both `branch.<name>.remote` and
+`branch.<name>.merge` are entirely absent (ADR 0024) — it never clobbers
+existing config, and every outcome is audit-logged. Operators who script host
+provisioning should know a clone's `.git/config` can change at runtime;
+pre-existing untracked branches need the one-time command in
+[provisioning.md](provisioning.md).
+
 **Config editor platform note:** the native folder dialog needs PowerShell
 (Windows, always present), `osascript` (macOS, always present), or
 `zenity`/`kdialog` (Linux — install one, or type the path in the editor).

@@ -104,7 +104,9 @@ the link file:
   broker — if a call refuses as "disabled by the operator", tell the user how
   to enable it, and remind them to disable it again when done.
 - Push tier (`read+commit+push`): `push`, `add_pr_comment` — spend host
-  credentials against origin/forge.
+  credentials against origin/forge. On the first successful `push` of a branch
+  the broker also sets its upstream tracking on the host, unless already
+  configured (response field `upstream_set`).
 - Merge tier (`read+commit+push+merge`): `create_pr` / `create_mr`,
   `update_pr`, `approve_pr`, `merge_pr`.
 
@@ -163,6 +165,10 @@ Rules:
     tree hash must match `head_tree_sha`). The commit you create locally is
     your own — its sha will differ from the host's sha for the same tree.
     That is expected; the client never adopts host commits.
+
+### Troubleshooting: missing upstream tracking config
+
+If `sync_branch` refuses with "no upstream tracking config", that is a host provisioning gap — tell the user an operator must set the branch's upstream on the host clone; retrying `fetch` will not fix it.
 
 ### Troubleshooting: commit author identity (email privacy / attribution)
 

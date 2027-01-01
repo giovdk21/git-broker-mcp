@@ -34,3 +34,4 @@ the index.
 | [0021](0021-fetch-prune-default.md) | Fetch prunes remote-tracking refs by default | accepted |
 | [0022](0022-branch-lifecycle-tools.md) | Branch-lifecycle tools: `sync_branch` and `delete_local_branch` at commit tier | accepted |
 | [0023](0023-doctor-provisioning-checklist.md) | Doctor tool: read-tier provisioning verification checklist | accepted |
+| [0024](0024-auto-track-upstream-on-push.md) | Auto-track upstream on broker push; precise sync_branch upstream errors | accepted |

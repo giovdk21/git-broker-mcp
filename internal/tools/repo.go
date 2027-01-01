@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giovdk21/git-broker-mcp/internal/audit"
 	"github.com/giovdk21/git-broker-mcp/internal/gitx"
 	"github.com/giovdk21/git-broker-mcp/internal/repos"
 )
@@ -214,6 +215,40 @@ func (d *Deps) localConfig(ctx context.Context, repo repos.Repo, key string) (st
 		return "", err
 	}
 	return strings.TrimSpace(r.Stdout), nil
+}
+
+// auditEvent logs one operator-only audit event. Nil-safe: incomplete Deps
+// fixtures may have no auditor.
+func (d *Deps) auditEvent(tokenID, repoID, tool, status string, params map[string]any) {
+	if d.Audit == nil {
+		return
+	}
+	d.Audit.Log(audit.Event{Token: tokenID, Repo: repoID, Tool: tool, Status: status, Params: params})
+}
+
+// branchUpstreamConfigPresence reports whether the branch's upstream tracking
+// keys (branch.<name>.remote, branch.<name>.merge) are present in the config
+// git actually reads — all scopes, like @{upstream} resolution, not just the
+// repo-local file. The last return value is false when the config could not
+// be read at all; callers must then treat the state as unknown and not act
+// (ADR 0024: act only when 100% confident). Presence matches the exact key
+// (bare line, "key=" or "key " prefix), so branch names containing '=' cannot
+// collide with another key's line.
+func (d *Deps) branchUpstreamConfigPresence(ctx context.Context, repo repos.Repo, branch string) (remotePresent, mergePresent, ok bool) {
+	res, err := d.git(ctx, repo, "config", "--list")
+	if err != nil {
+		return false, false, false
+	}
+	has := func(key string) bool {
+		for _, line := range strings.Split(res.Stdout, "\n") {
+			line = strings.TrimRight(line, "\r")
+			if line == key || strings.HasPrefix(line, key+"=") || strings.HasPrefix(line, key+" ") {
+				return true
+			}
+		}
+		return false
+	}
+	return has("branch." + branch + ".remote"), has("branch." + branch + ".merge"), true
 }
 
 // identityArgs returns the -c user.name / user.email pins for a commit in

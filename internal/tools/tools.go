@@ -402,7 +402,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "push",
-		Description: "Push a local branch to origin (same name on the remote) using the host's credentials. Enforces the token's push rules: the branch must match an allow glob and must not match a deny entry (default: main, master). Fast-forward only — the broker never force-pushes or rewrites published history. Requires the read+commit+push tier.",
+		Description: "Push a local branch to origin (same name on the remote) using the host's credentials. Enforces the token's push rules: the branch must match an allow glob and must not match a deny entry (default: main, master). Fast-forward only — the broker never force-pushes or rewrites published history. On the first successful push of a branch the broker also sets its upstream tracking config on the host when both branch.<name> keys are entirely absent (never clobbers existing config; the response field upstream_set reports whether this push established it). Requires the read+commit+push tier.",
 	}, withGuard(d, tokenID, "push", acl.TierPush,
 		func(in PushInput) string { return in.Repo },
 		func(in PushInput) map[string]any {
@@ -450,7 +450,7 @@ func registerTools(s *mcp.Server, d *Deps, tokenID string) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "sync_branch",
-		Description: "Fast-forward a host-local branch to its upstream tracking ref — the repair when a forge-side merge (via merge_pr or a human on the web UI) left the local branch stale. Call fetch first so the tracking ref is current. Fast-forward only: refuses when the branch has diverged (ahead and behind) or when the host worktree is dirty (branch checked out). Mutates the host clone only, never origin. Requires the read+commit tier.",
+		Description: "Fast-forward a host-local branch to its upstream tracking ref — the repair when a forge-side merge (via merge_pr or a human on the web UI) left the local branch stale. Call fetch first so the tracking ref is current. Fast-forward only: refuses when the branch has diverged (ahead and behind) or when the host worktree is dirty (branch checked out). Mutates the host clone only, never origin. When the branch has no upstream tracking config at all, the error says an operator must set it on the host clone (fetch cannot fix that); when config exists but the tracking ref is not fetched, call fetch first. Requires the read+commit tier.",
 	}, withGuard(d, tokenID, "sync_branch", acl.TierCommit,
 		func(in SyncBranchInput) string { return in.Repo },
 		func(in SyncBranchInput) map[string]any { return map[string]any{"branch": in.Branch} },

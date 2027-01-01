@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -104,13 +105,39 @@ func TestSyncBranchTool(t *testing.T) {
 		t.Fatalf("resync main: %v", err)
 	}
 
-	// No upstream configured: clear error.
+	// No upstream configured (both branch.* keys absent): the config-gap
+	// message (ADR 0024), not the fetch advice.
 	gitOut(t, workDir, "checkout", "-q", "-b", "noup")
 	_, err = sync("noup")
-	if err == nil {
-		t.Error("sync without upstream should fail")
-	} else if !errors.As(err, &gerr) {
-		t.Errorf("no-upstream error is not a gitx.Error: %v", err)
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
+		t.Errorf("no-upstream sync: err = %v, want code %q", err, CodeInvalidArg)
+	} else if want := `branch "noup" has no upstream tracking config on the host; an operator must set it on the host clone`; gerr.Message() != want {
+		t.Errorf("no-upstream message = %q, want %q", gerr.Message(), want)
+	}
+	gitOut(t, workDir, "checkout", "-q", "main")
+
+	// Upstream config present but the tracking ref does not exist: the
+	// existing fetch advice is kept (ADR 0024).
+	gitOut(t, workDir, "checkout", "-q", "-b", "stale")
+	gitOut(t, workDir, "config", "branch.stale.remote", "origin")
+	gitOut(t, workDir, "config", "branch.stale.merge", "refs/heads/gone")
+	_, err = sync("stale")
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
+		t.Errorf("stale-ref sync: err = %v, want code %q", err, CodeInvalidArg)
+	} else if !strings.Contains(gerr.Message(), "call fetch first") {
+		t.Errorf("stale-ref message = %q, want the fetch advice", gerr.Message())
+	}
+	gitOut(t, workDir, "checkout", "-q", "main")
+
+	// Partial config (exactly one key present): git also reports "no upstream
+	// configured" — the operator message applies here too (ADR 0024).
+	gitOut(t, workDir, "checkout", "-q", "-b", "partial")
+	gitOut(t, workDir, "config", "branch.partial.remote", "origin")
+	_, err = sync("partial")
+	if !errors.As(err, &gerr) || gerr.Code() != CodeInvalidArg {
+		t.Errorf("partial-config sync: err = %v, want code %q", err, CodeInvalidArg)
+	} else if want := `branch "partial" has no upstream tracking config on the host; an operator must set it on the host clone`; gerr.Message() != want {
+		t.Errorf("partial-config message = %q, want %q", gerr.Message(), want)
 	}
 	gitOut(t, workDir, "checkout", "-q", "main")
 

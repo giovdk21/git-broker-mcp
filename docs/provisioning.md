@@ -287,6 +287,20 @@ git -c credential.helper='store --file=<broker-home>/.git-credentials' clone htt
 HOME=<broker-home> git clone <remote-url>
 ```
 
+**Creating the host repo with `git init` + `git remote add` instead of cloning**
+(e.g. when seeding a new project from a client via `bootstrap_import`): no
+upstream tracking config exists — `git clone` sets it automatically,
+`init` + `remote add` does not. After the first push, run on the host clone:
+
+```sh
+git fetch origin && git branch --set-upstream-to=origin/<default> <default>
+```
+
+(e.g. `git branch --set-upstream-to=origin/main main`). Without it,
+`sync_branch` refuses with "no upstream tracking config" and post-merge
+catch-up dead-ends. Broker pushes auto-track on the first successful push
+(ADR 0024), but branches that already exist still need this one-time command.
+
 Organize the clones under one or more **scan roots** — a single folder (e.g.
 `~/repos`) or per forge (e.g. `~/repos/github`, `~/repos/gitlab`); the editor
 accepts multiple roots. Then verify the broker can actually reach each origin

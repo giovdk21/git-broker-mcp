@@ -55,8 +55,29 @@ func syncBranchTool(d *Deps, tokenID string) mcp.ToolHandlerFor[SyncBranchInput,
 
 		// The upstream tracking ref must exist — rev-parse fails when the
 		// branch has no upstream configured or it has not been fetched yet.
+		// Classify server-side via config, not stderr text (ADR 0024): git
+		// resolves @{upstream} only when both branch.<name> keys are present.
 		ures, err := d.git(ctx, repo, "rev-parse", "--abbrev-ref", in.Branch+"@{upstream}")
 		if err != nil {
+			remotePresent, mergePresent, ok := d.branchUpstreamConfigPresence(ctx, repo, in.Branch)
+			if ok && !(remotePresent && mergePresent) {
+				// Git reports "no upstream configured" unless both keys are
+				// present — absent AND partial config alike (ADR 0024): the
+				// config gap, not a fetch problem. Hardcoded generic message;
+				// the only placeholder is the client-supplied, validated
+				// branch name.
+				class := "config-absent"
+				if remotePresent || mergePresent {
+					class = "config-partial"
+				}
+				d.auditEvent(tokenID, repo.ID, "sync_branch", "error", map[string]any{"branch": in.Branch, "upstream_class": class})
+				return nil, out, gitx.NewError(CodeInvalidArg, fmt.Sprintf("branch %q has no upstream tracking config on the host; an operator must set it on the host clone", in.Branch), ures.Stderr, false)
+			}
+			class := "config-present-ref-missing"
+			if !ok {
+				class = "config-unreadable"
+			}
+			d.auditEvent(tokenID, repo.ID, "sync_branch", "error", map[string]any{"branch": in.Branch, "upstream_class": class})
 			return nil, out, gitx.NewError(CodeInvalidArg, fmt.Sprintf("branch %q has no upstream tracking ref on the host; call fetch first (and ensure the branch tracks its origin branch)", in.Branch), ures.Stderr, false)
 		}
 		upstream := trimLine(ures.Stdout)

@@ -207,6 +207,105 @@ func TestPushMissingBranch(t *testing.T) {
 	}
 }
 
+// TestPushAutoTracksUpstream locks ADR 0024: the first successful broker push
+// of a branch establishes its upstream tracking config on the host when both
+// branch.<name> keys are entirely absent; later pushes and pre-configured
+// (fully or partially) branches are left untouched, and upstream_set is true
+// only for the call that performed the auto-track. Audit logging: the set is
+// logged, both-keys-present skips are silent, partial-config skips are logged.
+func TestPushAutoTracksUpstream(t *testing.T) {
+	integrationTest(t)
+	f := newRemoteFixture(t)
+	d, auditBuf, _ := newWriteDeps(t, f.root, pushTokens())
+
+	// Fresh branch: checkout -b sets no branch.* config.
+	gitOut(t, f.host, "checkout", "-q", "-b", "feature/autotrack")
+	writeFile(t, f.host, "at.txt", "v1\n")
+	commitAll(t, f.host, "at v1")
+
+	out, err := callTool(t, pushTool(d, "writer"), pushInput("feature/autotrack"))
+	if err != nil {
+		t.Fatalf("push: %v", err)
+	}
+	if !out.UpstreamSet {
+		t.Error("upstream_set = false on first push of an untracked branch, want true")
+	}
+	if got := gitOut(t, f.host, "config", "--get", "branch.feature/autotrack.remote"); got != "origin" {
+		t.Errorf("branch.remote = %q, want origin", got)
+	}
+	if got := gitOut(t, f.host, "config", "--get", "branch.feature/autotrack.merge"); got != "refs/heads/feature/autotrack" {
+		t.Errorf("branch.merge = %q, want refs/heads/feature/autotrack", got)
+	}
+	if got := gitOut(t, f.host, "rev-parse", "--abbrev-ref", "feature/autotrack@{upstream}"); got != "origin/feature/autotrack" {
+		t.Errorf("upstream resolves to %q, want origin/feature/autotrack", got)
+	}
+	if !strings.Contains(auditBuf.String(), `"auto_track":"set"`) {
+		t.Errorf("audit log missing the auto-track event:\n%s", auditBuf.String())
+	}
+
+	// Second push: tracking already configured → untouched, upstream_set false,
+	// and no auto_track audit event (both keys present skips silently).
+	writeFile(t, f.host, "at.txt", "v2\n")
+	commitAll(t, f.host, "at v2")
+	before := auditBuf.Len()
+	out, err = callTool(t, pushTool(d, "writer"), pushInput("feature/autotrack"))
+	if err != nil {
+		t.Fatalf("second push: %v", err)
+	}
+	if out.UpstreamSet {
+		t.Error("upstream_set = true on second push, want false (already configured)")
+	}
+	if delta := auditBuf.String()[before:]; strings.Contains(delta, `"auto_track"`) {
+		t.Errorf("both-keys-present push logged an auto_track event:\n%s", delta)
+	}
+
+	// Pre-configured custom tracking must never be clobbered — and stays silent.
+	gitOut(t, f.host, "checkout", "-q", "-b", "feature/custom")
+	writeFile(t, f.host, "c.txt", "c\n")
+	commitAll(t, f.host, "c work")
+	gitOut(t, f.host, "config", "branch.feature/custom.remote", "origin")
+	gitOut(t, f.host, "config", "branch.feature/custom.merge", "refs/heads/main")
+	before = auditBuf.Len()
+	out, err = callTool(t, pushTool(d, "writer"), pushInput("feature/custom"))
+	if err != nil {
+		t.Fatalf("push custom: %v", err)
+	}
+	if out.UpstreamSet {
+		t.Error("upstream_set = true for a pre-configured branch, want false")
+	}
+	if got := gitOut(t, f.host, "config", "--get", "branch.feature/custom.merge"); got != "refs/heads/main" {
+		t.Errorf("custom merge config clobbered: %q, want refs/heads/main", got)
+	}
+	if delta := auditBuf.String()[before:]; strings.Contains(delta, `"auto_track"`) {
+		t.Errorf("custom-config push logged an auto_track event:\n%s", delta)
+	}
+
+	// Partial config (only one key present) must not be clobbered — and is
+	// the one skip case that IS audit-logged.
+	gitOut(t, f.host, "checkout", "-q", "-b", "feature/partial")
+	writeFile(t, f.host, "p.txt", "p\n")
+	commitAll(t, f.host, "p work")
+	gitOut(t, f.host, "config", "branch.feature/partial.remote", "origin")
+	before = auditBuf.Len()
+	out, err = callTool(t, pushTool(d, "writer"), pushInput("feature/partial"))
+	if err != nil {
+		t.Fatalf("push partial: %v", err)
+	}
+	if out.UpstreamSet {
+		t.Error("upstream_set = true for a partially-configured branch, want false")
+	}
+	if delta := auditBuf.String()[before:]; !strings.Contains(delta, `"auto_track":"skipped-config-partial"`) {
+		t.Errorf("partial-config push missing the skip audit event:\n%s", delta)
+	}
+	list := gitOut(t, f.host, "config", "--local", "--list")
+	if strings.Contains(list, "branch.feature/partial.merge") {
+		t.Errorf("partial config gained a merge key:\n%s", list)
+	}
+	if !strings.Contains(list, "branch.feature/partial.remote=origin") {
+		t.Errorf("partial config lost its remote key:\n%s", list)
+	}
+}
+
 // ---- Pull ----
 
 func pullInput(branch, base string) PullInput {
