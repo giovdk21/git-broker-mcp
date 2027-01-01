@@ -36,10 +36,15 @@ ADR's decision.
 
 - **Status line** has exactly two values: `accepted` (written once, at
   creation) and `superseded by NNNN`. The only edit ever made to a pushed
-  accepted ADR is flipping its status line to `superseded by NNNN`.
-- **Immutability:** a pushed accepted ADR never changes. An unpushed ADR may
-  still be amended in place, marked with an "Amendment (<date>, pre-push)"
-  section plus a note that it has not been pushed (see 0019 for the pattern).
+  accepted ADR is flipping its status line to `superseded by NNNN` (sole
+  exception: an explicit maintainer-authorized edit — see Immutability).
+- **Immutability:** a pushed accepted ADR never changes — a changed decision
+  always means a NEW ADR that supersedes the old one. An unpushed ADR may
+  simply be edited in place, with no marking: git history already records
+  draft edits. The sole exception to pushed-file immutability is an edit the
+  maintainer explicitly authorizes (e.g. adding missing context that does
+  not change the decision); record it as an explicit maintainer-authorized
+  exception in these conventions — the pre-push amendment label is retired.
 - **Self-contained:** an accepted ADR never changes, so everything a reader
   needs to understand the decision — context, rationale, alternatives,
   consequences — must be stated in the ADR itself. Do not defer any of that
