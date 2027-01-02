@@ -87,7 +87,9 @@ Follows the agentskills.io SKILL.md convention; also loadable by Vibe from
   users. Exclude under-the-hood changes (error-handling hardening, resource
   bounds, internal ID/format changes, refactors), docs-only changes, minor
   tweaks to project-shipped skills or prompts, CI/build/release-tooling
-  changes, and minor bug fixes.
+  changes, and minor bug fixes. Omit any category with nothing to report
+  (e.g. no breaking changes when there is no previous stable release) — no
+  empty sections and no "none" placeholder bullets.
 - Summary wording: write bullets as facts of the new release, not deltas from
   pre-releases — avoid "now", "no longer", "removed", "are now" when the
   change only happened between pre-releases and never shipped in a stable
